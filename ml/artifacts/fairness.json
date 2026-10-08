@@ -1,0 +1,134 @@
+{
+  "stress_risk": {
+    "year_of_study": {
+      "groups": {
+        "1": {
+          "macro_recall": 0.8838205286929409,
+          "rows": 1262
+        },
+        "2": {
+          "macro_recall": 0.8648502758077226,
+          "rows": 1189
+        },
+        "3": {
+          "macro_recall": 0.8692592135021627,
+          "rows": 1296
+        },
+        "4": {
+          "macro_recall": 0.8681911704494025,
+          "rows": 1253
+        }
+      },
+      "recall_gap": 0.018970252885218364
+    },
+    "department_group": {
+      "groups": {
+        "engineering": {
+          "macro_recall": 0.8754611066559743,
+          "rows": 1212
+        },
+        "humanities": {
+          "macro_recall": 0.8828086219812269,
+          "rows": 1295
+        },
+        "management": {
+          "macro_recall": 0.8731236434922636,
+          "rows": 1239
+        },
+        "science": {
+          "macro_recall": 0.8527704596819068,
+          "rows": 1254
+        }
+      },
+      "recall_gap": 0.030038162299320104
+    }
+  },
+  "anxiety_risk": {
+    "year_of_study": {
+      "groups": {
+        "1": {
+          "macro_recall": 0.8518194996878917,
+          "rows": 1262
+        },
+        "2": {
+          "macro_recall": 0.8584996459486328,
+          "rows": 1189
+        },
+        "3": {
+          "macro_recall": 0.8487115331026276,
+          "rows": 1296
+        },
+        "4": {
+          "macro_recall": 0.8607797172724357,
+          "rows": 1253
+        }
+      },
+      "recall_gap": 0.01206818416980815
+    },
+    "department_group": {
+      "groups": {
+        "engineering": {
+          "macro_recall": 0.8404756181526647,
+          "rows": 1212
+        },
+        "humanities": {
+          "macro_recall": 0.8645327587261337,
+          "rows": 1295
+        },
+        "management": {
+          "macro_recall": 0.8660684228948851,
+          "rows": 1239
+        },
+        "science": {
+          "macro_recall": 0.8477011106327531,
+          "rows": 1254
+        }
+      },
+      "recall_gap": 0.025592804742220365
+    }
+  },
+  "depression_risk": {
+    "year_of_study": {
+      "groups": {
+        "1": {
+          "macro_recall": 0.8714462383126765,
+          "rows": 1262
+        },
+        "2": {
+          "macro_recall": 0.8737811055298784,
+          "rows": 1189
+        },
+        "3": {
+          "macro_recall": 0.856243478596925,
+          "rows": 1296
+        },
+        "4": {
+          "macro_recall": 0.8796242862231226,
+          "rows": 1253
+        }
+      },
+      "recall_gap": 0.023380807626197653
+    },
+    "department_group": {
+      "groups": {
+        "engineering": {
+          "macro_recall": 0.8687360471547857,
+          "rows": 1212
+        },
+        "humanities": {
+          "macro_recall": 0.8805860805860807,
+          "rows": 1295
+        },
+        "management": {
+          "macro_recall": 0.8594440072075167,
+          "rows": 1239
+        },
+        "science": {
+          "macro_recall": 0.8698645693860064,
+          "rows": 1254
+        }
+      },
+      "recall_gap": 0.021142073378563997
+    }
+  }
+}
