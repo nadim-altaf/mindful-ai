@@ -1,0 +1,36 @@
+# API contract
+
+All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <token>`. Refresh tokens are rotated and stored in an HttpOnly cookie in the production frontend design.
+
+| Method | Route | Roles | Purpose |
+|---|---|---|---|
+| POST | `/auth/register` | Public | Create a student account |
+| POST | `/auth/login` | Public | Issue access and refresh tokens |
+| POST | `/auth/refresh` | Public with refresh token | Rotate access token |
+| POST | `/auth/logout` | Authenticated | Revoke refresh token |
+| POST | `/auth/password-reset/request` | Public | Console-stub reset request |
+| POST | `/auth/password-reset/confirm` | Public | Confirm reset token |
+| GET | `/health` | Public | Liveness |
+| GET | `/ready` | Public | Database/model readiness |
+| POST | `/consent` | Student | Give versioned consent |
+| DELETE | `/consent` | Student | Withdraw consent |
+| DELETE | `/me/data` | Student | Hard-delete personal data |
+| POST | `/surveys` | Student + consent | Store PHQ-9/GAD-7/lifestyle |
+| GET | `/me/history` | Student + consent | Own survey/prediction history |
+| GET | `/me/summary` | Student + consent | Latest summary/resources |
+| POST | `/predictions/run` | Student + consent | Run active models |
+| GET | `/resources` | Authenticated | Support resources |
+| GET | `/counselor/students` | Counselor/admin | Filter pseudonymous students |
+| GET | `/counselor/students/{id}` | Counselor/admin | Audited individual view |
+| POST | `/counselor/students/{id}/reveal` | Counselor/admin | Audited identity reveal with reason |
+| POST | `/counselor/predictions/{id}/notes` | Counselor/admin | Add case note |
+| POST | `/counselor/predictions/{id}/review` | Counselor/admin | Mark reviewed |
+| GET | `/counselor/alerts` | Counselor/admin | Alert queue |
+| GET | `/counselor/export` | Counselor/admin | Anonymized CSV export |
+| GET/PATCH | `/admin/users` | Admin | Manage user status and roles |
+| GET | `/admin/audit` | Admin | Filter audit events |
+| GET | `/admin/stats` | Admin | Aggregate statistics |
+| GET/PATCH | `/admin/models` | Admin | Model registry and activation |
+| POST | `/admin/retention/run` | Admin | Execute configured retention job |
+
+Response labels are `Low`, `Moderate`, or `High`, with confidence and SHAP factors. No route performs automatic outreach.
