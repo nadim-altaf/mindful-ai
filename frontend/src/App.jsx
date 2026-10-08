@@ -1,0 +1,27 @@
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, useAuth } from "./AuthContext";
+import { ProtectedRoute } from "./components";
+import { AdminPanel, Consent, CounselorDashboard, Login, Register, StudentSummary, Survey } from "./pages";
+
+function Home() {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role === "counselor") return <Navigate to="/counselor" replace />;
+  if (user.role === "admin") return <Navigate to="/admin" replace />;
+  return <Navigate to="/student/summary" replace />;
+}
+
+export function App() {
+  return <AuthProvider><BrowserRouter><Routes>
+    <Route path="/login" element={<Login />} />
+    <Route path="/register" element={<Register />} />
+    <Route path="/" element={<Home />} />
+    <Route path="/consent" element={<ProtectedRoute roles={["student"]}><Consent /></ProtectedRoute>} />
+    <Route path="/student/survey" element={<ProtectedRoute roles={["student"]}><Survey /></ProtectedRoute>} />
+    <Route path="/student/summary" element={<ProtectedRoute roles={["student"]}><StudentSummary /></ProtectedRoute>} />
+    <Route path="/counselor" element={<ProtectedRoute roles={["counselor", "admin"]}><CounselorDashboard /></ProtectedRoute>} />
+    <Route path="/admin" element={<ProtectedRoute roles={["admin"]}><AdminPanel /></ProtectedRoute>} />
+    <Route path="/403" element={<div className="rounded-2xl bg-white p-8 text-center"><h1 className="text-2xl font-bold">Access restricted</h1><p className="mt-2 text-slate-600">This area is not available for the current role.</p></div>} />
+    <Route path="*" element={<Navigate to="/" replace />} />
+  </Routes></BrowserRouter></AuthProvider>;
+}
