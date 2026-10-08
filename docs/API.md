@@ -17,13 +17,14 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | DELETE | `/me/data` | Student | Hard-delete personal data |
 | POST | `/surveys` | Student + consent | Store PHQ-9/GAD-7/lifestyle |
 | GET | `/me/history` | Student + consent | Own survey/prediction history |
-| GET | `/me/summary` | Student + consent | Latest summary/resources |
+| GET | `/me/summary` | Student + consent | Latest summary |
+| GET | `/me/resources` | Student | Support resources |
 | POST | `/predictions/run` | Student + consent | Run active models |
-| GET | `/resources` | Authenticated | Support resources |
 | GET | `/counselor/students` | Counselor/admin | Filter pseudonymous students |
 | GET | `/counselor/students/{id}` | Counselor/admin | Audited individual view |
 | POST | `/counselor/students/{id}/reveal` | Counselor/admin | Audited identity reveal with reason |
 | POST | `/counselor/predictions/{id}/notes` | Counselor/admin | Add case note |
+| GET | `/counselor/students/{id}/export` | Counselor/admin | Pseudonymous CSV export |
 | POST | `/counselor/predictions/{id}/review` | Counselor/admin | Mark reviewed |
 | GET | `/counselor/alerts` | Counselor/admin | Alert queue |
 | GET | `/counselor/export` | Counselor/admin | Anonymized CSV export |

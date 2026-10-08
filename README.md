@@ -118,6 +118,8 @@ Open `http://localhost:8000`. For frontend development, run `cd frontend`, `npm 
 | POST | `/api/lifestyle` | Student + consent | Store lifestyle context |
 | POST | `/api/predictions/run` | Student + consent | Run ML models and store indicators |
 | GET | `/api/me/summary` | Student + consent | View own latest summary |
+| GET | `/api/me/history` | Student + consent | View own history |
+| GET | `/api/me/resources` | Student | View support resources |
 | DELETE | `/api/me/data` | Authenticated student | Delete personal stored data |
 | GET | `/api/counselor/students` | Counselor/admin | Filter consented student indicators |
 | GET | `/api/counselor/students/{id}` | Counselor/admin | View an individual; creates an audit event |
