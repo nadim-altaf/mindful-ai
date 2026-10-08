@@ -1,0 +1,1 @@
+"""Mindful Campus API package."""
