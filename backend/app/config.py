@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./mindful_campus.db"
     secret_key: str = token_urlsafe(32)
     access_token_expire_minutes: int = 60
-    cors_origins: str = "http://localhost:5173,http://localhost:8000"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080"
     pseudonym_salt: str = token_urlsafe(32)
     model_dir: str = "ml/artifacts"
     safety_helpline: str = "Contact your campus counselor or local emergency services."

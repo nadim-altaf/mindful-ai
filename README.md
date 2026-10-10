@@ -105,7 +105,7 @@ docker compose run --rm mindful-campus-api python -m backend.scripts.seed_demo
 docker compose up
 ```
 
-Open `http://localhost:8000`. For frontend development, run `cd frontend`, `npm install`, and `npm run dev` while the API runs on port 8000.
+Open the API at `http://127.0.0.1:8080/docs`. For frontend development, run `cd frontend`, `npm install`, and `npm run dev`; the Vite proxy targets the API on port 8080.
 
 ## API
 
