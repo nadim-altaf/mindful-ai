@@ -10,6 +10,7 @@ from backend.app.main import app
 
 @pytest.fixture
 def client():
+    app.state.limiter.reset()
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)

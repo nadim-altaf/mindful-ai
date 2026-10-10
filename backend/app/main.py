@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -142,6 +143,26 @@ def issue_tokens(db: Session, user: User, response: Response) -> TokenResponse:
     return TokenResponse(access_token=create_access_token(str(user.id), user.role), role=user.role)
 
 
+def authenticate_user(db: Session, email: str, password: str) -> User:
+    """Authenticate credentials for both JSON and OAuth2 form login flows."""
+    user = db.scalar(select(User).where(User.email == email.lower()))
+    now = utc_now()
+    if user is not None and user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
+        raise HTTPException(status_code=429, detail="Account temporarily locked. Try again later.")
+    if user is None or not verify_password(password, user.password_hash):
+        if user is not None:
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= settings.login_max_failures:
+                user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
+                user.failed_login_attempts = 0
+            db.commit()
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    db.commit()
+    return user
+
+
 @app.post("/api/auth/register", response_model=TokenResponse, status_code=201)
 @limiter.limit("10/minute")
 def register(request: Request, payload: Annotated[RegisterRequest, Body()], response: Response, db: Session = Depends(get_db)) -> TokenResponse:
@@ -159,21 +180,24 @@ def register(request: Request, payload: Annotated[RegisterRequest, Body()], resp
 @app.post("/api/auth/login", response_model=TokenResponse)
 @limiter.limit("10/minute")
 def login(request: Request, payload: Annotated[LoginRequest, Body()], response: Response, db: Session = Depends(get_db)) -> TokenResponse:
-    user = db.scalar(select(User).where(User.email == payload.email.lower()))
-    now = utc_now()
-    if user is not None and user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
-        raise HTTPException(status_code=429, detail="Account temporarily locked. Try again later.")
-    if user is None or not verify_password(payload.password, user.password_hash):
-        if user is not None:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= settings.login_max_failures:
-                user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
-                user.failed_login_attempts = 0
-            db.commit()
-        raise HTTPException(status_code=401, detail="Incorrect email or password.")
-    user.failed_login_attempts = 0
-    user.locked_until = None
-    db.commit()
+    user = authenticate_user(db, payload.email, payload.password)
+    return issue_tokens(db, user, response)
+
+
+@app.post("/api/auth/token", response_model=TokenResponse)
+@limiter.limit("10/minute")
+def oauth2_token(
+    request: Request,
+    form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+    response: Response,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    """OAuth2 password-form endpoint used by Swagger's Authorize dialog.
+
+    Swagger sends the email in the OAuth2 ``username`` field. The JSON login
+    endpoint remains available for the frontend and API clients.
+    """
+    user = authenticate_user(db, form_data.username, form_data.password)
     return issue_tokens(db, user, response)
 
 

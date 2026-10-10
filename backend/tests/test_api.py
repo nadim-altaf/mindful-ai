@@ -19,6 +19,47 @@ def test_registration_login_and_role_restriction(client):
     assert client.get("/api/counselor/students", headers=auth(token)).status_code == 403
 
 
+def test_swagger_oauth2_form_login_and_protected_endpoint(client):
+    register(client)
+    form_login = client.post(
+        "/api/auth/token",
+        data={"username": "student@example.com", "password": "password123"},
+    )
+    assert form_login.status_code == 200
+    oauth_token = form_login.json()["access_token"]
+    assert oauth_token
+    assert client.post("/api/predictions/run").status_code == 401
+    headers = auth(oauth_token)
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    assert client.post(
+        "/api/surveys",
+        json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0},
+        headers=headers,
+    ).status_code == 200
+    assert client.post(
+        "/api/lifestyle",
+        json={
+            "sleep_hours": 7,
+            "social_activity_per_week": 2,
+            "attendance_percentage": 80,
+            "gpa_trend": "stable",
+            "stress_level": 3,
+            "year_of_study": 2,
+        },
+        headers=headers,
+    ).status_code == 200
+    assert client.post("/api/predictions/run", headers=headers).status_code == 200
+
+
+def test_swagger_oauth2_form_login_rejects_invalid_credentials(client):
+    register(client)
+    response = client.post(
+        "/api/auth/token",
+        data={"username": "student@example.com", "password": "wrong-password"},
+    )
+    assert response.status_code == 401
+
+
 def test_consent_rule_does_not_save_survey(client):
     token = register(client)
     survey = {"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}
