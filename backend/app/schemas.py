@@ -156,3 +156,11 @@ class DistractionRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     occurred_at: datetime | None = None
     focus_session_id: int | None = Field(default=None, ge=1)
+
+
+class DeviceUsageSummaryRequest(BaseModel):
+    captured_at: datetime
+    total_minutes: int = Field(ge=0, le=1440)
+    social_minutes: int = Field(ge=0, le=1440)
+    app_breakdown: dict[str, int] = Field(default_factory=dict, max_length=100)
+    source: Literal["android_usage_stats"] = "android_usage_stats"

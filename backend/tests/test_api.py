@@ -349,3 +349,22 @@ def test_safety_rule_creates_alert(client):
     assert prediction.json()["safety_message"]
     with client.session_factory() as session:
         assert session.query(__import__("backend.app.models", fromlist=["Alert"]).Alert).count() == 1
+
+
+def test_device_usage_requires_consent_and_drives_recommendations(client):
+    token = register(client, "usage@example.com")
+    headers = auth(token)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 180,
+        "social_minutes": 90,
+        "app_breakdown": {"com.example.video": 90},
+    }
+    assert client.post("/api/me/device-usage", headers=headers, json=payload).status_code == 403
+    client.post("/api/consent", headers=headers)
+    saved = client.post("/api/me/device-usage", headers=headers, json=payload)
+    assert saved.status_code == 201
+    recommendations = client.get("/api/me/recommendations", headers=headers)
+    assert recommendations.status_code == 200
+    assert recommendations.json()["usage_connected"] is True
+    assert recommendations.json()["recommendations"]

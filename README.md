@@ -47,8 +47,20 @@ backend/alembic/       Database migration
 backend/scripts/       Synthetic demonstration data seeding
 backend/tests/         API/auth/consent tests
 frontend/src/          React pages, routes, API client, Tailwind styles
+android/               Kotlin/Jetpack Compose Guardian companion
 ml/artifacts/          Saved models, metrics, confusion matrices
 ```
+
+## Android Smart App Guardian
+
+The optional Android companion in [android/](D:/Project_mental_health/android/)
+uses Android `UsageStatsManager` for real foreground-app duration and an
+explicitly enabled `AccessibilityService` for reversible limit overlays. A
+student must grant both permissions, select the apps, choose a mode, and enable
+Strict mode. The app does not force-stop applications or read messages,
+passwords, keystrokes, browsing contents, or communications. Only an aggregate
+summary can be synced to the consent-protected API; see
+[android/README.md](D:/Project_mental_health/android/README.md).
 
 ### Digital wellbeing guardian
 

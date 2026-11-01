@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .database import get_db
 from .deps import current_user, require_roles
-from .models import Alert, AuditLog, CaseNote, Consent, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
+from .models import Alert, AuditLog, CaseNote, Consent, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
 from .schemas import (
     CaseNoteRequest,
     ConsentResponse,
@@ -39,6 +39,7 @@ from .schemas import (
     PlanRequest,
     PlannerPreferenceRequest,
     TaskRequest,
+    DeviceUsageSummaryRequest,
 )
 from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
 from .model import predict as legacy_predict
@@ -506,6 +507,71 @@ def privacy_dashboard(user: StudentUser, db: Session = Depends(get_db)) -> dict:
         "stored_data": ["wellbeing check-ins", "prediction explanations", "focus sessions", "personal goals", "private journal entries"],
         "controls": ["Withdraw consent", "Delete my stored data"],
     }
+
+
+@app.post("/api/me/device-usage", status_code=201)
+def save_device_usage(
+    payload: DeviceUsageSummaryRequest,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Store only an explicitly consented aggregate from the Android companion."""
+    require_consent(db, user.id)
+    if payload.social_minutes > payload.total_minutes:
+        raise HTTPException(status_code=422, detail="Social usage cannot exceed total usage.")
+    if sum(payload.app_breakdown.values()) > payload.total_minutes:
+        raise HTTPException(status_code=422, detail="App usage cannot exceed total usage.")
+    row = DeviceUsageSummary(user_id=user.id, **payload.model_dump())
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id}
+
+
+@app.get("/api/me/recommendations")
+def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    """Return supportive, non-clinical suggestions from voluntary records."""
+    require_consent(db, user.id)
+    settings_row = guardian_settings(db, user.id)
+    prediction = db.scalar(
+        select(RiskPrediction)
+        .where(RiskPrediction.user_id == user.id)
+        .order_by(RiskPrediction.created_at.desc())
+    )
+    usage = db.scalar(
+        select(DeviceUsageSummary)
+        .where(DeviceUsageSummary.user_id == user.id)
+        .order_by(DeviceUsageSummary.captured_at.desc())
+    )
+    recommendations: list[dict[str, str]] = []
+    if usage and usage.total_minutes > settings_row.screen_goal_minutes:
+        recommendations.append({
+            "type": "digital_wellbeing",
+            "title": "Try a short phone-free block",
+            "message": "Your recorded screen time is above your personal goal. A reversible focus block may help protect study or rest time.",
+        })
+    if usage and usage.social_minutes > settings_row.social_limit_minutes:
+        recommendations.append({
+            "type": "social_media",
+            "title": "Review your social-app limit",
+            "message": "Social-app time is above your chosen limit. Consider adjusting a voluntary limit or planning a brief offline activity.",
+        })
+    if prediction and any(
+        prediction.__dict__.get(field) in {"Moderate", "High"}
+        for field in ("stress_risk", "anxiety_risk", "depression_risk")
+    ):
+        recommendations.append({
+            "type": "support",
+            "title": "Consider speaking with someone",
+            "message": "Your wellbeing indicators may benefit from support. A campus counsellor can help you choose an appropriate next step.",
+        })
+    if not recommendations:
+        recommendations.append({
+            "type": "maintenance",
+            "title": "Keep noticing your patterns",
+            "message": "Your current records do not trigger a specific suggestion. Continue using the tools voluntarily and review changes over time.",
+        })
+    return {"recommendations": recommendations, "usage_connected": usage is not None}
 
 
 def serialize_focus_session(session: FocusSession) -> dict:
@@ -1076,6 +1142,7 @@ def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str
     db.query(JournalEntry).filter_by(user_id=user.id).delete()
     db.query(WellbeingGoal).filter_by(user_id=user.id).delete()
     db.query(DistractionLog).filter_by(user_id=user.id).delete()
+    db.query(DeviceUsageSummary).filter_by(user_id=user.id).delete()
     db.query(PlannerPreference).filter_by(user_id=user.id).delete()
     db.query(StudyTask).filter_by(user_id=user.id).delete()
     db.query(Consent).filter_by(user_id=user.id).delete()

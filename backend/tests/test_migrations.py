@@ -56,7 +56,7 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0006_study_planner",)
+        ).fetchone() == ("0007_device_usage",)
         assert connection.execute(
             "SELECT email FROM users"
         ).fetchone() == ("legacy@example.com",)
@@ -69,7 +69,7 @@ def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0006_study_planner",)
+        ).fetchone() == ("0007_device_usage",)
         assert {
             row[0]
             for row in connection.execute(

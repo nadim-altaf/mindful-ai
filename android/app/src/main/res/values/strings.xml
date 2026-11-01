@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Mindful Campus Guardian</string>
+    <string name="accessibility_service_description">Shows a reversible wellbeing reminder when a student voluntarily reaches an app limit.</string>
+</resources>

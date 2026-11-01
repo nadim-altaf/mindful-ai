@@ -224,3 +224,15 @@ class DistractionLog(Base):
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     focus_session_id: Mapped[int | None] = mapped_column(ForeignKey("focus_sessions.id", ondelete="SET NULL"), nullable=True)
+
+
+class DeviceUsageSummary(Base):
+    __tablename__ = "device_usage_summaries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    total_minutes: Mapped[int] = mapped_column(Integer)
+    social_minutes: Mapped[int] = mapped_column(Integer)
+    app_breakdown: Mapped[dict] = mapped_column(JSON, default=dict)
+    source: Mapped[str] = mapped_column(String(30), default="android_usage_stats")
