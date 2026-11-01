@@ -41,3 +41,19 @@ The backend accepts aggregate, consented summaries at
 `POST /api/me/device-usage` and returns personalized non-clinical suggestions
 at `GET /api/me/recommendations`. Raw messages, passwords, keystrokes, and
 browsing contents are never part of the integration contract.
+
+The current companion includes:
+
+- student login using the existing FastAPI account;
+- Android Keystore-backed encrypted access-token storage;
+- manual aggregate synchronization;
+- a six-hour network-constrained WorkManager synchronization job;
+- explicit handling for inactive consent and unavailable services.
+
+The API base URL is supplied through the Gradle `API_BASE_URL` property. The
+default `http://10.0.2.2:8080/` value is for an Android emulator connected to
+a local development server. Production builds must use HTTPS, for example:
+
+```text
+./gradlew assembleRelease -PAPI_BASE_URL=https://wellbeing.example.edu/
+```

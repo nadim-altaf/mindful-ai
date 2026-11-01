@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
 private fun GuardianScreen(activity: MainActivity, viewModel: GuardianViewModel) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     MaterialTheme {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -60,6 +62,44 @@ private fun GuardianScreen(activity: MainActivity, viewModel: GuardianViewModel)
             item {
                 Text("Mindful Campus Guardian", style = MaterialTheme.typography.headlineMedium)
                 Text("Your usage stays on this device unless you explicitly connect it to your consented wellbeing account.")
+            }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Optional wellbeing connection", style = MaterialTheme.typography.titleLarge)
+                        if (!state.isLoggedIn) {
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = { Text("Student email") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.login(email, password) },
+                                enabled = email.isNotBlank() && password.isNotBlank()
+                            ) { Text("Connect account") }
+                        } else {
+                            Text("Connected as a student account. Only aggregate usage is uploaded.")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = viewModel::syncNow, enabled = !state.syncing) {
+                                    Text(if (state.syncing) "Syncing…" else "Sync now")
+                                }
+                                OutlinedButton(onClick = viewModel::logout) { Text("Disconnect") }
+                            }
+                            state.recommendations.forEach { recommendation ->
+                                Text("${recommendation.title}: ${recommendation.message}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
             }
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -143,7 +183,7 @@ private fun GuardianScreen(activity: MainActivity, viewModel: GuardianViewModel)
             }
             item {
                 Spacer(Modifier.height(20.dp))
-                Text("Restrictions are voluntary, reversible, and only apply when you enable Strict mode and the Android Accessibility service.")
+                Text("Restrictions are voluntary, reversible, and only apply when you enable Strict mode and the Android Accessibility service. Account connection is optional and requires active web consent.")
             }
         }
     }
