@@ -164,3 +164,7 @@ class DeviceUsageSummaryRequest(BaseModel):
     social_minutes: int = Field(ge=0, le=1440)
     app_breakdown: dict[str, int] = Field(default_factory=dict, max_length=100)
     source: Literal["android_usage_stats"] = "android_usage_stats"
+
+
+class AssistantRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)

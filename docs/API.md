@@ -23,6 +23,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | GET | `/me/resources` | Student | Support resources |
 | POST | `/me/device-usage` | Student + consent | Store explicitly synced aggregate Android usage |
 | GET | `/me/recommendations` | Student + consent | Return personalized non-clinical suggestions |
+| POST | `/me/assistant` | Student + consent | Return bounded supportive guidance or urgent support information |
 | POST | `/predictions/run` | Student + consent | Run active models |
 | GET | `/counselor/students` | Counselor/admin | Filter pseudonymous students |
 | GET | `/counselor/students/{id}` | Counselor/admin | Audited individual view |

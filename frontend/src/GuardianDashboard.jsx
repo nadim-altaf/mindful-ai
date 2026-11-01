@@ -20,6 +20,8 @@ export function GuardianDashboard() {
   const [draft, setDraft] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [editingContent, setEditingContent] = useState("");
+  const [assistantDraft, setAssistantDraft] = useState("");
+  const [assistantResponse, setAssistantResponse] = useState(null);
   const [session, setSession] = useState(() => JSON.parse(localStorage.getItem("mindful_guardian_active") || "null"));
   const [customMinutes, setCustomMinutes] = useState(25);
   const [loading, setLoading] = useState(true);
@@ -91,6 +93,16 @@ export function GuardianDashboard() {
     try { await api.patch(`/me/journal/${id}`, { content: editingContent }); setEditingId(null); await load(); }
     catch (err) { setError(friendlyError(err)); }
   }
+  async function askAssistant(event) {
+    event.preventDefault();
+    if (!assistantDraft.trim()) return;
+    try {
+      const response = await api.post("/me/assistant", { message: assistantDraft.trim() });
+      setAssistantResponse(response.data);
+      setAssistantDraft("");
+      setError("");
+    } catch (err) { setError(friendlyError(err)); }
+  }
   if (loading) return <AppShell><Loading /></AppShell>;
   return <AppShell>
     <PageHeading eyebrow="DIGITAL WELLBEING" title="Guardian dashboard" description="Private goals, focus history, and transparent wellbeing support. Device screen-time remains unavailable until native integration is connected." />
@@ -105,6 +117,19 @@ export function GuardianDashboard() {
       <section className="card" aria-labelledby="today-heading"><h2 id="today-heading" className="text-xl font-bold">This week</h2><p className="mt-5 text-4xl font-bold text-teal">{report?.focus_minutes || 0}<span className="ml-2 text-base font-medium text-slate-500">focus minutes</span></p><p className="mt-2 text-sm text-slate-600">{report?.focus_sessions || 0} completed or stopped sessions</p><p className="mt-5 text-sm text-slate-600">Goal progress: <strong>{Math.min(100, Math.round(((report?.focus_minutes || 0) / settings.focus_goal_minutes) * 100))}%</strong> of your daily goal reference.</p></section>
     </div>
     <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <section className="card" aria-labelledby="assistant-heading">
+        <h2 id="assistant-heading" className="text-xl font-bold">Wellbeing assistant</h2>
+        <p className="mt-1 text-sm text-slate-600">Supportive habit ideas based only on your consented records. It does not replace human support.</p>
+        <form className="mt-5 space-y-3" onSubmit={askAssistant}>
+          <label className="sr-only" htmlFor="assistant-message">Ask the wellbeing assistant</label>
+          <textarea id="assistant-message" className="input min-h-24 w-full" value={assistantDraft} onChange={(event) => setAssistantDraft(event.target.value)} placeholder="What would help me focus or rest today?" maxLength={1000} />
+          <button className="button-primary" type="submit" disabled={!assistantDraft.trim()}>Ask for ideas</button>
+        </form>
+        {assistantResponse && <div className={`mt-4 rounded-xl p-4 text-sm ${assistantResponse.safety_escalation ? "bg-rose-50 text-rose-800" : "bg-sky text-slate-700"}`} role="status">
+          <p>{assistantResponse.response}</p>
+          {assistantResponse.safety_escalation && <p className="mt-2 font-semibold">No message was sent automatically. Please contact a trusted person or campus support now.</p>}
+        </div>}
+      </section>
       <form className="card" onSubmit={saveSettings}><h2 className="text-xl font-bold">Goals and reminders</h2><p className="mt-1 text-sm text-slate-600">These are personal settings, not clinical targets.</p><div className="mt-5 grid gap-4 sm:grid-cols-2">{[
         ["focus_goal_minutes", "Focus goal (minutes)", 1, 1440], ["social_limit_minutes", "Social-media limit (minutes)", 1, 1440],
         ["warning_threshold_percent", "Warning threshold (%)", 1, 99], ["sleep_goal_hours", "Sleep routine goal (hours)", 1, 24],

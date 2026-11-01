@@ -40,6 +40,7 @@ from .schemas import (
     PlannerPreferenceRequest,
     TaskRequest,
     DeviceUsageSummaryRequest,
+    AssistantRequest,
 )
 from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
 from .model import predict as legacy_predict
@@ -577,6 +578,68 @@ def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) 
             "message": "Your current records do not trigger a specific suggestion. Continue using the tools voluntarily and review changes over time.",
         })
     return {"recommendations": recommendations, "usage_connected": usage is not None}
+
+
+@app.post("/api/me/assistant")
+def wellbeing_assistant(
+    payload: AssistantRequest,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return bounded supportive guidance from consented wellbeing patterns.
+
+    This endpoint intentionally uses deterministic rules. It is not a clinical
+    service, does not infer a condition, and does not contact anyone.
+    """
+    require_consent(db, user.id)
+    message = payload.message.lower()
+    urgent_terms = (
+        "kill myself",
+        "end my life",
+        "hurt myself",
+        "self harm",
+        "suicide",
+        "can't stay safe",
+        "cannot stay safe",
+    )
+    if any(term in message for term in urgent_terms):
+        return {
+            "response": (
+                "I am sorry you are facing this. If you may be in immediate danger, "
+                "contact local emergency services now or go to the nearest emergency "
+                "department. You can also contact your campus counselor or the configured "
+                "support line: " + settings.safety_helpline
+            ),
+            "safety_escalation": True,
+            "automated_outreach": False,
+            "suggested_actions": ["Contact a trusted person now.", "Use the campus support contact.", "Move to a safer shared space."],
+        }
+
+    usage = db.scalar(
+        select(DeviceUsageSummary)
+        .where(DeviceUsageSummary.user_id == user.id)
+        .order_by(DeviceUsageSummary.captured_at.desc())
+    )
+    settings_row = guardian_settings(db, user.id)
+    suggestions: list[str] = []
+    if usage and usage.social_minutes > settings_row.social_limit_minutes:
+        suggestions.append("Try a short phone-free block and review your voluntary social-app limit.")
+    if usage and usage.total_minutes > settings_row.screen_goal_minutes:
+        suggestions.append("Consider a 25-minute focus block with notifications muted.")
+    if any(term in message for term in ("sleep", "tired", "rest")):
+        suggestions.append("Choose a consistent wind-down time and reduce stimulating screen use before bed.")
+    if any(term in message for term in ("focus", "study", "procrastinat")):
+        suggestions.append("Choose one small task, set a timer for 25 minutes, and take a planned break.")
+    if any(term in message for term in ("stress", "overwhelmed", "worry", "anxious")):
+        suggestions.append("Try slow breathing for two minutes and consider speaking with someone you trust.")
+    if not suggestions:
+        suggestions.append("Pick one small, reversible wellbeing action for the next 15 minutes and notice how it feels.")
+    return {
+        "response": " ".join(suggestions),
+        "safety_escalation": False,
+        "automated_outreach": False,
+        "suggested_actions": suggestions,
+    }
 
 
 def serialize_focus_session(session: FocusSession) -> dict:

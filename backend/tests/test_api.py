@@ -130,6 +130,18 @@ def test_legacy_prediction_requires_student_consent(client):
     assert response.json()["persisted"] is False
 
 
+def test_wellbeing_assistant_is_consent_gated_and_safety_bounded(client):
+    token = register(client)
+    headers = auth(token)
+    payload = {"message": "I cannot stay safe tonight"}
+    assert client.post("/api/me/assistant", json=payload, headers=headers).status_code == 403
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    response = client.post("/api/me/assistant", json=payload, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["safety_escalation"] is True
+    assert response.json()["automated_outreach"] is False
+
+
 def test_password_reset_handles_unknown_account_and_invalid_token(client):
     request = client.post(
         "/api/auth/password-reset/request",
