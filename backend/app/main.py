@@ -2,7 +2,7 @@
 
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -14,9 +14,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .database import Base, engine, get_db
+from .database import get_db
 from .deps import current_user, require_roles
-from .models import Alert, AuditLog, CaseNote, Consent, LifestyleLog, ModelRegistry, PasswordResetToken, RefreshToken, RiskPrediction, SurveyResponse, User
+from .models import Alert, AuditLog, CaseNote, Consent, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
 from .schemas import (
     CaseNoteRequest,
     ConsentResponse,
@@ -31,6 +31,14 @@ from .schemas import (
     SurveyRequest,
     TokenResponse,
     UserResponse,
+    FocusSessionRequest,
+    GuardianSettingsRequest,
+    JournalEntryRequest,
+    GoalRequest,
+    DistractionRequest,
+    PlanRequest,
+    PlannerPreferenceRequest,
+    TaskRequest,
 )
 from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
 from .model import predict as legacy_predict
@@ -43,7 +51,6 @@ from starlette.responses import StreamingResponse
 import structlog
 
 settings = get_settings()
-Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Mindful Campus API", version="1.0.0", description="Decision-support only; not a clinical assessment service.")
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
 app.state.limiter = limiter
@@ -81,6 +88,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 app.add_middleware(SecurityHeadersMiddleware)
 
 DbUser = Annotated[User, Depends(current_user)]
+StudentUser = Annotated[User, Depends(require_roles("student"))]
 
 
 def pseudonym(user_id: int) -> str:
@@ -237,7 +245,7 @@ def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(
         raw = new_opaque_token()
         db.add(PasswordResetToken(user_id=user.id, token_hash=hash_opaque_token(raw), expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.password_reset_minutes)))
         db.commit()
-        logger.info("password_reset_requested", email=user.email, reset_token=raw)
+        logger.info("password_reset_requested", email=user.email)
     return {"message": "If the account exists, reset instructions were sent."}
 
 
@@ -254,7 +262,7 @@ def confirm_password_reset(payload: PasswordResetConfirm, db: Session = Depends(
 
 
 @app.post("/api/consent", response_model=ConsentResponse)
-def give_consent(user: DbUser, db: Session = Depends(get_db)) -> ConsentResponse:
+def give_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentResponse:
     consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
     if consent is None:
         consent = Consent(user_id=user.id, is_active=True, version=settings.consent_version)
@@ -268,7 +276,7 @@ def give_consent(user: DbUser, db: Session = Depends(get_db)) -> ConsentResponse
 
 
 @app.delete("/api/consent", response_model=ConsentResponse)
-def withdraw_consent(user: DbUser, db: Session = Depends(get_db)) -> ConsentResponse:
+def withdraw_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentResponse:
     consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
     if consent:
         consent.is_active = False
@@ -278,7 +286,7 @@ def withdraw_consent(user: DbUser, db: Session = Depends(get_db)) -> ConsentResp
 
 
 @app.post("/api/surveys")
-def submit_survey(payload: SurveyRequest, user: DbUser, db: Session = Depends(get_db)) -> dict[str, int]:
+def submit_survey(payload: SurveyRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict[str, int]:
     require_consent(db, user.id)
     survey = SurveyResponse(user_id=user.id, **payload.model_dump())
     db.add(survey)
@@ -287,7 +295,7 @@ def submit_survey(payload: SurveyRequest, user: DbUser, db: Session = Depends(ge
 
 
 @app.post("/api/lifestyle")
-def submit_lifestyle(payload: LifestyleRequest, user: DbUser, db: Session = Depends(get_db)) -> dict[str, int]:
+def submit_lifestyle(payload: LifestyleRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict[str, int]:
     require_consent(db, user.id)
     lifestyle = LifestyleLog(user_id=user.id, **payload.model_dump())
     db.add(lifestyle)
@@ -317,8 +325,34 @@ def run_ml(inputs: dict) -> dict:
         raise HTTPException(status_code=503, detail="Trained ML artifacts are unavailable.") from exc
 
 
+def serialize_prediction(prediction: RiskPrediction | None) -> dict | None:
+    if prediction is None:
+        return None
+    return {
+        "id": prediction.id,
+        "stress_risk": prediction.stress_risk,
+        "anxiety_risk": prediction.anxiety_risk,
+        "depression_risk": prediction.depression_risk,
+        "confidence": prediction.confidence,
+        "top_factors": prediction.top_factors,
+        "reviewed_by_counselor": prediction.reviewed_by_counselor,
+        "created_at": prediction.created_at,
+    }
+
+
+def numeric_change(name: str, current: float, previous: float) -> dict:
+    delta = round(current - previous, 2)
+    return {
+        "name": name,
+        "current": current,
+        "previous": previous,
+        "delta": delta,
+        "direction": "increased" if delta > 0 else "decreased" if delta < 0 else "unchanged",
+    }
+
+
 @app.post("/api/predictions/run", response_model=PredictionResponse)
-def run_prediction(user: DbUser, db: Session = Depends(get_db)) -> dict:
+def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     require_consent(db, user.id)
     inputs = latest_inputs(db, user.id)
     result = run_ml(inputs)
@@ -348,14 +382,70 @@ def run_prediction(user: DbUser, db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/me/summary")
-def my_summary(user: DbUser, db: Session = Depends(get_db)) -> dict:
+def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     require_consent(db, user.id)
-    latest = db.scalar(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc()))
-    return {"student_id": pseudonym(user.id), "latest_prediction": latest}
+    predictions = list(
+        db.scalars(
+            select(RiskPrediction)
+            .where(RiskPrediction.user_id == user.id)
+            .order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())
+            .limit(2)
+        ).all()
+    )
+    surveys = list(
+        db.scalars(
+            select(SurveyResponse)
+            .where(SurveyResponse.user_id == user.id)
+            .order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc())
+            .limit(2)
+        ).all()
+    )
+    lifestyle = list(
+        db.scalars(
+            select(LifestyleLog)
+            .where(LifestyleLog.user_id == user.id)
+            .order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc())
+            .limit(2)
+        ).all()
+    )
+    changes: dict = {
+        "available": bool(len(surveys) >= 2 and len(lifestyle) >= 2),
+        "message": (
+            "Changes are based on your two most recent check-ins."
+            if len(surveys) >= 2 and len(lifestyle) >= 2
+            else "Complete another check-in to see what changed since your last check-in."
+        ),
+        "reported_inputs": [],
+        "risk_indicators": [],
+    }
+    if len(surveys) >= 2 and len(lifestyle) >= 2:
+        changes["reported_inputs"] = [
+            numeric_change("PHQ-9 symptom score", surveys[0].phq9_total, surveys[1].phq9_total),
+            numeric_change("GAD-7 anxiety score", surveys[0].gad7_total, surveys[1].gad7_total),
+            numeric_change("Sleep hours", lifestyle[0].sleep_hours, lifestyle[1].sleep_hours),
+            numeric_change("Self-reported stress", lifestyle[0].stress_level, lifestyle[1].stress_level),
+            numeric_change("Attendance percentage", lifestyle[0].attendance_percentage, lifestyle[1].attendance_percentage),
+        ]
+    if len(predictions) >= 2:
+        for label in ("stress_risk", "anxiety_risk", "depression_risk"):
+            changes["risk_indicators"].append(
+                {
+                    "name": label.replace("_", " ").title(),
+                    "current": getattr(predictions[0], label),
+                    "previous": getattr(predictions[1], label),
+                    "changed": getattr(predictions[0], label) != getattr(predictions[1], label),
+                }
+            )
+    return {
+        "student_id": pseudonym(user.id),
+        "latest_prediction": serialize_prediction(predictions[0] if predictions else None),
+        "previous_prediction": serialize_prediction(predictions[1] if len(predictions) >= 2 else None),
+        "changes": changes,
+    }
 
 
 @app.get("/api/me/history", response_model=None)
-def my_history(user: DbUser, db: Session = Depends(get_db)) -> dict:
+def my_history(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     require_consent(db, user.id)
     return {
         "predictions": list(db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all()),
@@ -364,8 +454,452 @@ def my_history(user: DbUser, db: Session = Depends(get_db)) -> dict:
     }
 
 
+def guardian_settings(db: Session, user_id: int) -> GuardianSettings:
+    settings_row = db.scalar(select(GuardianSettings).where(GuardianSettings.user_id == user_id))
+    if settings_row is None:
+        settings_row = GuardianSettings(user_id=user_id)
+        db.add(settings_row)
+        db.commit()
+        db.refresh(settings_row)
+    return settings_row
+
+
+def serialize_guardian_settings(row: GuardianSettings) -> dict:
+    return {
+        "social_limit_minutes": row.social_limit_minutes,
+        "warning_threshold_percent": row.warning_threshold_percent,
+        "limit_reminders_enabled": row.limit_reminders_enabled,
+        "break_reminders_enabled": row.break_reminders_enabled,
+        "focus_goal_minutes": row.focus_goal_minutes,
+        "screen_goal_minutes": row.screen_goal_minutes,
+        "sleep_goal_hours": row.sleep_goal_hours,
+        "break_goal_minutes": row.break_goal_minutes,
+        "usage_connected": False,
+        "usage_message": "Device usage is not connected. No screen-time values are estimated or invented.",
+    }
+
+
+@app.get("/api/me/guardian/settings")
+def get_guardian_settings(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    return serialize_guardian_settings(guardian_settings(db, user.id))
+
+
+@app.put("/api/me/guardian/settings")
+def update_guardian_settings(payload: GuardianSettingsRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    row = guardian_settings(db, user.id)
+    for key, value in payload.model_dump().items():
+        setattr(row, key, value)
+    db.commit()
+    return serialize_guardian_settings(row)
+
+
+@app.get("/api/me/privacy")
+def privacy_dashboard(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
+    return {
+        "consent_active": bool(consent and consent.is_active),
+        "consent_version": consent.version if consent else None,
+        "device_usage_connected": False,
+        "device_usage_message": "No Android or device usage permission is connected to this web app.",
+        "stored_data": ["wellbeing check-ins", "prediction explanations", "focus sessions", "personal goals", "private journal entries"],
+        "controls": ["Withdraw consent", "Delete my stored data"],
+    }
+
+
+def serialize_focus_session(session: FocusSession) -> dict:
+    return {
+        "id": session.id,
+        "started_at": session.started_at,
+        "ended_at": session.ended_at,
+        "planned_minutes": session.planned_minutes,
+        "completed_minutes": session.completed_minutes,
+        "status": session.status,
+        "break_reminders_enabled": session.break_reminders_enabled,
+        "task_id": session.task_id,
+    }
+
+
+def rolling_window_start(
+    db: Session,
+    model: type,
+    user_id: int,
+    timestamp_column: object,
+    days: int = 7,
+) -> datetime:
+    """Use a recent window, or anchor the window to the latest available record.
+
+    The fallback keeps historical/demo records useful without changing the
+    ownership and consent checks applied by the calling endpoint.
+    """
+    now = utc_now()
+    recent_start = now - timedelta(days=days)
+    latest = db.scalar(
+        select(func.max(timestamp_column)).where(
+            model.user_id == user_id,
+        )
+    )
+    if latest is not None and latest.tzinfo is None:
+        latest = latest.replace(tzinfo=timezone.utc)
+    if latest is not None and latest < recent_start:
+        return latest - timedelta(days=days)
+    return recent_start
+
+
+@app.post("/api/me/guardian/focus-sessions", status_code=201)
+def save_focus_session(payload: FocusSessionRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    if payload.ended_at < payload.started_at:
+        raise HTTPException(status_code=422, detail="Focus session end must not be before its start.")
+    if payload.task_id is not None and db.scalar(select(StudyTask).where(StudyTask.id == payload.task_id, StudyTask.user_id == user.id)) is None:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    session = FocusSession(user_id=user.id, **payload.model_dump())
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return serialize_focus_session(session)
+
+
+@app.get("/api/me/guardian/focus-sessions")
+def list_focus_sessions(user: StudentUser, db: Session = Depends(get_db), limit: int = Query(default=50, ge=1, le=200)) -> list[dict]:
+    require_consent(db, user.id)
+    rows = db.scalars(
+        select(FocusSession).where(FocusSession.user_id == user.id)
+        .order_by(FocusSession.started_at.desc(), FocusSession.id.desc()).limit(limit)
+    ).all()
+    return [serialize_focus_session(row) for row in rows]
+
+
+def serialize_task(task: StudyTask, now: datetime | None = None) -> dict:
+    now = now or utc_now()
+    due = task.due_at
+    if due and due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    return {
+        "id": task.id, "title": task.title, "description": task.description,
+        "due_at": task.due_at, "estimated_minutes": task.estimated_minutes,
+        "priority": task.priority, "status": task.status,
+        "overdue": bool(due and due < now and task.status != "completed"),
+        "created_at": task.created_at, "updated_at": task.updated_at,
+    }
+
+
+@app.get("/api/me/planner/tasks")
+def list_tasks(
+    user: StudentUser,
+    db: Session = Depends(get_db),
+    status_filter: str | None = Query(default=None, alias="status"),
+    priority: str | None = Query(default=None),
+) -> list[dict]:
+    require_consent(db, user.id)
+    statement = select(StudyTask).where(StudyTask.user_id == user.id)
+    if status_filter:
+        if status_filter not in {"pending", "in_progress", "completed"}:
+            raise HTTPException(status_code=422, detail="Invalid task status.")
+        statement = statement.where(StudyTask.status == status_filter)
+    if priority:
+        if priority not in {"low", "medium", "high"}:
+            raise HTTPException(status_code=422, detail="Invalid task priority.")
+        statement = statement.where(StudyTask.priority == priority)
+    tasks = db.scalars(statement.order_by(StudyTask.status.asc(), StudyTask.due_at.asc(), StudyTask.id.asc())).all()
+    return [serialize_task(task) for task in tasks]
+
+
+@app.post("/api/me/planner/tasks", status_code=201)
+def create_task(payload: TaskRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    if payload.due_at and payload.due_at < utc_now():
+        raise HTTPException(status_code=422, detail="Due date must be in the future.")
+    task = StudyTask(user_id=user.id, **payload.model_dump())
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    return serialize_task(task)
+
+
+def owned_task(task_id: int, user_id: int, db: Session) -> StudyTask:
+    task = db.scalar(select(StudyTask).where(StudyTask.id == task_id, StudyTask.user_id == user_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    return task
+
+
+@app.patch("/api/me/planner/tasks/{task_id}")
+def update_task(task_id: int, payload: TaskRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    if payload.due_at and payload.due_at < utc_now() and payload.status != "completed":
+        raise HTTPException(status_code=422, detail="Due date must be in the future.")
+    task = owned_task(task_id, user.id, db)
+    for key, value in payload.model_dump().items():
+        setattr(task, key, value)
+    db.commit()
+    return serialize_task(task)
+
+
+@app.delete("/api/me/planner/tasks/{task_id}", status_code=204, response_model=None)
+def delete_task(task_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
+    require_consent(db, user.id)
+    task = owned_task(task_id, user.id, db)
+    db.delete(task)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def planner_preference(db: Session, user_id: int) -> PlannerPreference:
+    preference = db.scalar(select(PlannerPreference).where(PlannerPreference.user_id == user_id))
+    if preference is None:
+        preference = PlannerPreference(user_id=user_id, commitments=[])
+        db.add(preference)
+        db.commit()
+        db.refresh(preference)
+    return preference
+
+
+@app.get("/api/me/planner/preferences")
+def get_planner_preferences(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    preference = planner_preference(db, user.id)
+    return {"available_start": preference.available_start, "available_end": preference.available_end, "break_minutes": preference.break_minutes, "commitments": preference.commitments}
+
+
+@app.put("/api/me/planner/preferences")
+def update_planner_preferences(payload: PlannerPreferenceRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    if payload.available_start >= payload.available_end:
+        raise HTTPException(status_code=422, detail="Available start must be before available end.")
+    preference = planner_preference(db, user.id)
+    for key, value in payload.model_dump().items():
+        setattr(preference, key, value)
+    db.commit()
+    return {"available_start": preference.available_start, "available_end": preference.available_end, "break_minutes": preference.break_minutes, "commitments": preference.commitments}
+
+
+def parse_clock(value: str) -> time:
+    try:
+        return time.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Commitment times must use HH:MM format.") from exc
+
+
+@app.post("/api/me/planner/plan")
+def generate_plan(payload: PlanRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    preference = planner_preference(db, user.id)
+    start_value = payload.available_start or preference.available_start
+    end_value = payload.available_end or preference.available_end
+    break_minutes = preference.break_minutes if payload.break_minutes is None else payload.break_minutes
+    commitments = preference.commitments if payload.commitments is None else payload.commitments
+    start = datetime.combine(payload.plan_date, parse_clock(start_value))
+    end = datetime.combine(payload.plan_date, parse_clock(end_value))
+    if start >= end:
+        raise HTTPException(status_code=422, detail="Available start must be before available end.")
+    windows = [(start, end)]
+    for commitment in commitments:
+        if not isinstance(commitment, dict) or "start" not in commitment or "end" not in commitment:
+            raise HTTPException(status_code=422, detail="Each commitment needs start and end times.")
+        blocked_start = datetime.combine(payload.plan_date, parse_clock(commitment["start"]))
+        blocked_end = datetime.combine(payload.plan_date, parse_clock(commitment["end"]))
+        if blocked_start < blocked_end:
+            next_windows = []
+            for window_start, window_end in windows:
+                if blocked_end <= window_start or blocked_start >= window_end:
+                    next_windows.append((window_start, window_end))
+                else:
+                    if window_start < blocked_start:
+                        next_windows.append((window_start, blocked_start))
+                    if blocked_end < window_end:
+                        next_windows.append((blocked_end, window_end))
+            windows = next_windows
+    tasks = db.scalars(select(StudyTask).where(StudyTask.user_id == user.id, StudyTask.status != "completed").order_by(StudyTask.priority.desc(), StudyTask.due_at.asc(), StudyTask.id.asc())).all()
+    blocks = []
+    unscheduled = []
+    cursor_windows = list(windows)
+    for task in tasks:
+        placed = False
+        for index, (window_start, window_end) in enumerate(cursor_windows):
+            duration = timedelta(minutes=task.estimated_minutes)
+            if window_start + duration <= window_end:
+                block_end = window_start + duration
+                blocks.append({"task_id": task.id, "title": task.title, "start": window_start, "end": block_end, "reason": "Scheduled by priority, then earliest deadline, within available time and commitments."})
+                next_start = block_end + timedelta(minutes=break_minutes)
+                cursor_windows[index] = (next_start, window_end)
+                placed = True
+                break
+        if not placed:
+            unscheduled.append({"task_id": task.id, "title": task.title, "estimated_minutes": task.estimated_minutes, "reason": "No remaining uninterrupted available window fits the estimated duration."})
+    return {"plan_date": payload.plan_date, "blocks": blocks, "unscheduled": unscheduled, "available_minutes": sum(int((end - start).total_seconds() // 60) for start, end in windows), "break_minutes": break_minutes, "deterministic": True}
+
+
+@app.get("/api/me/planner/distractions")
+def list_distractions(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
+    require_consent(db, user.id)
+    rows = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id).order_by(DistractionLog.occurred_at.desc()).limit(100)).all()
+    return [{"id": row.id, "category": row.category, "note": row.note, "occurred_at": row.occurred_at, "focus_session_id": row.focus_session_id} for row in rows]
+
+
+@app.post("/api/me/planner/distractions", status_code=201)
+def create_distraction(payload: DistractionRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    if payload.focus_session_id is not None and db.scalar(select(FocusSession).where(FocusSession.id == payload.focus_session_id, FocusSession.user_id == user.id)) is None:
+        raise HTTPException(status_code=404, detail="Focus session not found.")
+    row = DistractionLog(user_id=user.id, occurred_at=payload.occurred_at or utc_now(), **payload.model_dump(exclude={"occurred_at"}))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "category": row.category, "note": row.note, "occurred_at": row.occurred_at, "focus_session_id": row.focus_session_id}
+
+
+@app.get("/api/me/guardian/report")
+def guardian_report(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    now = utc_now()
+    current_start = min(
+        rolling_window_start(db, FocusSession, user.id, FocusSession.started_at),
+        rolling_window_start(db, SurveyResponse, user.id, SurveyResponse.submitted_at),
+    )
+    previous_start = now - timedelta(days=14)
+    if current_start < now - timedelta(days=7):
+        previous_start = current_start - timedelta(days=7)
+    current_sessions = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= current_start)).all()
+    previous_sessions = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= previous_start, FocusSession.started_at < current_start)).all()
+    current_surveys = db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id, SurveyResponse.submitted_at >= current_start)).all()
+    previous_surveys = db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id, SurveyResponse.submitted_at >= previous_start, SurveyResponse.submitted_at < current_start)).all()
+    goals = guardian_settings(db, user.id)
+    report = {
+        "period_days": 7,
+        "focus_minutes": sum(row.completed_minutes for row in current_sessions),
+        "focus_sessions": len(current_sessions),
+        "previous_focus_minutes": sum(row.completed_minutes for row in previous_sessions),
+        "check_ins": len(current_surveys),
+        "previous_check_ins": len(previous_surveys),
+        "goals": serialize_guardian_settings(goals),
+        "usage": {"connected": False, "message": "Screen-time reporting will appear after a native client and explicit Usage Access permission are available."},
+        "changes_available": bool(current_surveys and previous_surveys),
+        "message": "Trends compare real records from the two seven-day periods." if current_surveys and previous_surveys else "Complete check-ins in both periods before a wellbeing trend is shown.",
+    }
+    if current_surveys and previous_surveys:
+        report["phq9_change"] = round(sum(row.phq9_total for row in current_surveys) / len(current_surveys) - sum(row.phq9_total for row in previous_surveys) / len(previous_surveys), 2)
+        report["gad7_change"] = round(sum(row.gad7_total for row in current_surveys) / len(current_surveys) - sum(row.gad7_total for row in previous_surveys) / len(previous_surveys), 2)
+    return report
+
+
+@app.get("/api/me/journal")
+def list_journal_entries(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
+    require_consent(db, user.id)
+    rows = db.scalars(select(JournalEntry).where(JournalEntry.user_id == user.id).order_by(JournalEntry.updated_at.desc(), JournalEntry.id.desc())).all()
+    return [{"id": row.id, "content": row.content, "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]
+
+
+@app.post("/api/me/journal", status_code=201)
+def create_journal_entry(payload: JournalEntryRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    row = JournalEntry(user_id=user.id, content=payload.content)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "content": row.content, "created_at": row.created_at, "updated_at": row.updated_at}
+
+
+@app.patch("/api/me/journal/{entry_id}")
+def update_journal_entry(entry_id: int, payload: JournalEntryRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    row = db.scalar(select(JournalEntry).where(JournalEntry.id == entry_id, JournalEntry.user_id == user.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Journal entry not found.")
+    row.content = payload.content
+    db.commit()
+    return {"id": row.id, "content": row.content, "created_at": row.created_at, "updated_at": row.updated_at}
+
+
+@app.delete("/api/me/journal/{entry_id}", status_code=204, response_model=None)
+def delete_journal_entry(entry_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
+    require_consent(db, user.id)
+    row = db.scalar(select(JournalEntry).where(JournalEntry.id == entry_id, JournalEntry.user_id == user.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Journal entry not found.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def goal_progress(goal: WellbeingGoal, db: Session) -> float:
+    since = rolling_window_start(
+        db,
+        FocusSession if goal.goal_type in {"focus_minutes", "focus_sessions"} else LifestyleLog,
+        goal.user_id,
+        FocusSession.started_at if goal.goal_type in {"focus_minutes", "focus_sessions"} else LifestyleLog.submitted_at,
+        goal.period_days,
+    )
+    if goal.goal_type == "focus_minutes":
+        return float(db.scalar(select(func.coalesce(func.sum(FocusSession.completed_minutes), 0)).where(FocusSession.user_id == goal.user_id, FocusSession.started_at >= since)) or 0)
+    if goal.goal_type == "focus_sessions":
+        return float(db.scalar(select(func.count(FocusSession.id)).where(FocusSession.user_id == goal.user_id, FocusSession.started_at >= since, FocusSession.completed_minutes > 0)) or 0)
+    if goal.goal_type == "sleep_hours":
+        values = db.scalars(select(LifestyleLog.sleep_hours).where(LifestyleLog.user_id == goal.user_id, LifestyleLog.submitted_at >= since)).all()
+        return round(sum(values) / len(values), 2) if values else 0
+    return 0
+
+
+def serialize_goal(goal: WellbeingGoal, db: Session) -> dict:
+    progress = goal_progress(goal, db)
+    return {
+        "id": goal.id,
+        "goal_type": goal.goal_type,
+        "title": goal.title,
+        "target_value": goal.target_value,
+        "unit": goal.unit,
+        "period_days": goal.period_days,
+        "is_active": goal.is_active,
+        "progress_value": progress,
+        "progress_percent": min(100, round((progress / goal.target_value) * 100)) if goal.target_value else 0,
+        "completed": progress >= goal.target_value,
+        "created_at": goal.created_at,
+    }
+
+
+@app.get("/api/me/goals")
+def list_goals(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
+    require_consent(db, user.id)
+    goals = db.scalars(select(WellbeingGoal).where(WellbeingGoal.user_id == user.id, WellbeingGoal.is_active.is_(True)).order_by(WellbeingGoal.created_at.desc())).all()
+    return [serialize_goal(goal, db) for goal in goals]
+
+
+@app.post("/api/me/goals", status_code=201)
+def create_goal(payload: GoalRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    goal = WellbeingGoal(user_id=user.id, **payload.model_dump())
+    db.add(goal)
+    db.commit()
+    db.refresh(goal)
+    return serialize_goal(goal, db)
+
+
+@app.patch("/api/me/goals/{goal_id}")
+def update_goal(goal_id: int, payload: GoalRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    require_consent(db, user.id)
+    goal = db.scalar(select(WellbeingGoal).where(WellbeingGoal.id == goal_id, WellbeingGoal.user_id == user.id, WellbeingGoal.is_active.is_(True)))
+    if goal is None:
+        raise HTTPException(status_code=404, detail="Goal not found.")
+    for key, value in payload.model_dump().items():
+        setattr(goal, key, value)
+    db.commit()
+    return serialize_goal(goal, db)
+
+
+@app.delete("/api/me/goals/{goal_id}", status_code=204, response_model=None)
+def delete_goal(goal_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
+    require_consent(db, user.id)
+    goal = db.scalar(select(WellbeingGoal).where(WellbeingGoal.id == goal_id, WellbeingGoal.user_id == user.id))
+    if goal is None:
+        raise HTTPException(status_code=404, detail="Goal not found.")
+    goal.is_active = False
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.get("/api/me/resources")
-def support_resources(user: DbUser) -> list[dict[str, str]]:
+def support_resources(user: StudentUser) -> list[dict[str, str]]:
     return [
         {"title": "Campus counselling service", "description": "Contact the campus counselling team for confidential support."},
         {"title": "Immediate support", "description": settings.safety_helpline},
@@ -528,7 +1062,7 @@ def run_retention(user: User = Depends(require_roles("admin")), db: Session = De
 
 
 @app.delete("/api/me/data")
-def delete_my_data(user: DbUser, db: Session = Depends(get_db)) -> dict[str, bool]:
+def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str, bool]:
     audit(db, user, "delete_my_data", user.id)
     db.query(Alert).filter_by(user_id=user.id).delete()
     db.query(RefreshToken).filter_by(user_id=user.id).delete()
@@ -537,6 +1071,13 @@ def delete_my_data(user: DbUser, db: Session = Depends(get_db)) -> dict[str, boo
     db.query(SurveyResponse).filter_by(user_id=user.id).delete()
     db.query(LifestyleLog).filter_by(user_id=user.id).delete()
     db.query(CaseNote).filter_by(student_id=user.id).delete()
+    db.query(FocusSession).filter_by(user_id=user.id).delete()
+    db.query(GuardianSettings).filter_by(user_id=user.id).delete()
+    db.query(JournalEntry).filter_by(user_id=user.id).delete()
+    db.query(WellbeingGoal).filter_by(user_id=user.id).delete()
+    db.query(DistractionLog).filter_by(user_id=user.id).delete()
+    db.query(PlannerPreference).filter_by(user_id=user.id).delete()
+    db.query(StudyTask).filter_by(user_id=user.id).delete()
     db.query(Consent).filter_by(user_id=user.id).delete()
     db.commit()
     return {"deleted": True}

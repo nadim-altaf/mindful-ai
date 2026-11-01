@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Too
 import { useAuth } from "./AuthContext";
 import { api, friendlyError } from "./api";
 import { AppShell, Disclaimer, Loading, PageHeading, RiskBadge } from "./components";
+import { advanceSession, formatDuration, GUARDIAN_STORAGE_KEY, localDayKey, startSession, toggleSession } from "./guardian";
 
 const ratingOptions = [0, 1, 2, 3];
 const phqQuestions = ["Little interest or pleasure in doing things", "Feeling down, depressed, or hopeless", "Trouble sleeping or sleeping too much", "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself", "Trouble concentrating", "Moving or speaking slowly or feeling restless", "Thoughts that you would be better off dead or hurting yourself"];
@@ -38,8 +39,99 @@ export function Survey() {
 
 function LifestyleForm({ life, setLife, onSubmit, saving }) { const set = (key, value) => setLife({ ...life, [key]: value }); return <div className="card"><h2 className="text-xl font-bold">A little about your routine</h2><p className="mb-6 mt-2 text-sm text-slate-600">These context signals help make your personal risk indicator more useful.</p><div className="grid gap-5 sm:grid-cols-2"><Field label="Average sleep hours" type="number" min="0" max="24" value={life.sleep_hours} onChange={(v) => set("sleep_hours", Number(v))} /><Field label="Social activities per week" type="number" min="0" value={life.social_activity_per_week} onChange={(v) => set("social_activity_per_week", Number(v))} /><Field label="Attendance percentage" type="number" min="0" max="100" value={life.attendance_percentage} onChange={(v) => set("attendance_percentage", Number(v))} /><Select label="GPA trend" value={life.gpa_trend} onChange={(v) => set("gpa_trend", v)} options={["improving", "stable", "declining"]} /><Field label="Current stress level (1–5)" type="number" min="1" max="5" value={life.stress_level} onChange={(v) => set("stress_level", Number(v))} /><Field label="Year of study" type="number" min="1" max="10" value={life.year_of_study} onChange={(v) => set("year_of_study", Number(v))} /></div><button disabled={saving} className="button-primary mt-8 w-full" onClick={onSubmit}>{saving ? "Preparing your summary…" : "Complete check-in"}</button></div>; }
 
-export function StudentSummary() { const [data, setData] = useState(null); const [error, setError] = useState(""); useEffect(() => { api.get("/me/summary").then((r) => setData(r.data)).catch((e) => setError(friendlyError(e))); }, []); if (error) return <AppShell><Alert>{error}</Alert></AppShell>; if (!data) return <AppShell><Loading /></AppShell>; const p = data.latest_prediction; return <AppShell><PageHeading eyebrow="YOUR PRIVATE SUMMARY" title="A moment to reflect" description="This summary is a risk indicator to guide supportive next steps, not a final conclusion." action={<Link className="button-primary" to="/student/survey">New check-in</Link>} />{!p ? <div className="card text-center"><h2 className="text-xl font-bold">Your first check-in is waiting</h2><p className="my-3 text-slate-600">Complete a short survey to see a personal summary.</p><Link to="/student/survey" className="button-primary inline-block">Start check-in</Link></div> : <><div className="grid gap-4 md:grid-cols-3"><SummaryCard title="Stress" level={p.stress_risk} /><SummaryCard title="Anxiety" level={p.anxiety_risk} /><SummaryCard title="Mood wellbeing" level={p.depression_risk} /></div><div className="card mt-6"><h2 className="font-bold">Supportive next steps</h2><p className="mt-2 text-sm leading-6 text-slate-600">Consider speaking with someone you trust, maintaining a regular sleep routine, and connecting with your campus counseling service. A human counselor should always review concerns before any action is taken.</p></div></>}</AppShell>; }
+export function StudentSummary() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.get("/me/summary").then((r) => setData(r.data)).catch((e) => setError(friendlyError(e)));
+  }, []);
+  if (error) return <AppShell><Alert>{error}</Alert></AppShell>;
+  if (!data) return <AppShell><Loading /></AppShell>;
+  const p = data.latest_prediction;
+  const changes = data.changes;
+  return <AppShell>
+    <PageHeading eyebrow="YOUR PRIVATE SUMMARY" title="A moment to reflect" description="This summary is a risk indicator to guide supportive next steps, not a final conclusion." action={<Link className="button-primary" to="/student/survey">New check-in</Link>} />
+    {!p ? <div className="card text-center"><h2 className="text-xl font-bold">Your first check-in is waiting</h2><p className="my-3 text-slate-600">Complete a short survey to see a personal summary.</p><Link to="/student/survey" className="button-primary inline-block">Start check-in</Link></div> : <>
+      <div className="grid gap-4 md:grid-cols-3"><SummaryCard title="Stress" level={p.stress_risk} /><SummaryCard title="Anxiety" level={p.anxiety_risk} /><SummaryCard title="Mood wellbeing" level={p.depression_risk} /></div>
+      <div className="card mt-6">
+        <h2 className="font-bold">What changed since your last check-in?</h2>
+        <p className="mt-2 text-sm leading-6 text-slate-600">{changes.message}</p>
+        {changes.available && <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {changes.reported_inputs.map((item) => <div key={item.name} className="rounded-xl bg-mist p-3 text-sm"><p className="font-semibold">{item.name}</p><p className="mt-1 text-slate-600">{item.direction} by {Math.abs(item.delta)} (current: {item.current})</p></div>)}
+        </div>}
+        {changes.risk_indicators.length > 0 && <p className="mt-4 text-xs text-slate-500">Risk indicators are model outputs, not diagnoses. Reported score changes do not prove a change in underlying mental-health risk.</p>}
+      </div>
+      <div className="card mt-6">
+        <h2 className="font-bold">Why the model gave these indicators</h2>
+        <p className="mt-2 text-sm leading-6 text-slate-600">These are associations learned from the trained model for this check-in, not causes or clinical conclusions.</p>
+        <div className="mt-4 grid gap-3 md:grid-cols-3">{Object.entries(p.top_factors || {}).map(([target, factors]) => <div key={target}><h3 className="text-sm font-semibold">{target.replace("_", " ")}</h3><ul className="mt-2 space-y-2 text-xs text-slate-600">{factors.slice(0, 3).map((factor) => <li key={`${target}-${factor.feature}`}>{factor.label}: {factor.direction}</li>)}</ul></div>)}</div>
+      </div>
+      <div className="card mt-6"><h2 className="font-bold">Supportive next steps</h2><p className="mt-2 text-sm leading-6 text-slate-600">Consider speaking with someone you trust, maintaining a regular sleep routine, and connecting with your campus counseling service. A human counselor should always review concerns before any action is taken.</p></div>
+    </>}
+  </AppShell>;
+}
 function SummaryCard({ title, level }) { return <div className="card"><p className="text-sm text-slate-500">{title}</p><div className="mt-4 flex items-center justify-between"><span className="text-2xl font-bold">{level}</span><RiskBadge level={level} /></div></div>; }
+
+export function FocusMode() {
+  const [state, setState] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(GUARDIAN_STORAGE_KEY) || "null");
+      return saved || { session: null, focusMinutesToday: 0, focusDay: localDayKey(), socialLimit: 120, focusGoal: 60 };
+    } catch {
+      return { session: null, focusMinutesToday: 0, focusDay: localDayKey(), socialLimit: 120, focusGoal: 60 };
+    }
+  });
+  const [customMinutes, setCustomMinutes] = useState(30);
+  const current = state.session ? advanceSession(state.session) : null;
+  useEffect(() => {
+    const timer = setInterval(() => setState((old) => {
+      const day = localDayKey();
+      if (old.focusDay !== day) return { ...old, focusDay: day, focusMinutesToday: 0, session: null };
+      return { ...old, session: old.session ? advanceSession(old.session) : null };
+    }), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    localStorage.setItem(GUARDIAN_STORAGE_KEY, JSON.stringify(state));
+  }, [state]);
+  function chooseSession(minutes) {
+    setState((old) => ({ ...old, session: startSession(minutes) }));
+  }
+  function updateSession() {
+    setState((old) => ({ ...old, session: old.session ? toggleSession(old.session) : null }));
+  }
+  function finishSession() {
+    setState((old) => {
+      const session = old.session ? advanceSession(old.session) : null;
+      if (!session) return old;
+      const completedMinutes = session.status === "finished" ? Math.round(session.durationSeconds / 60) : Math.round((session.durationSeconds - session.remainingSeconds) / 60);
+      return { ...old, session: null, focusMinutesToday: old.focusMinutesToday + completedMinutes };
+    });
+  }
+  function setLimit(event) {
+    const value = Number(event.target.value);
+    if (Number.isFinite(value) && value >= 1 && value <= 1440) setState((old) => ({ ...old, socialLimit: value }));
+  }
+  return <AppShell><PageHeading eyebrow="DIGITAL WELLBEING" title="Focus mode" description="A private timer and goal space. It does not block apps, notifications, or calls." />
+    <div className="grid gap-6 lg:grid-cols-2">
+      <section className="card" aria-labelledby="focus-session-heading">
+        <h2 id="focus-session-heading" className="text-xl font-bold">Focus session</h2>
+        <p className="mt-2 text-sm text-slate-600">Choose a gentle focus period. Leaving this page does not reset the timer.</p>
+        {current ? <div className="mt-6 text-center"><p className="text-6xl font-bold tracking-tight text-teal">{formatDuration(current.remainingSeconds)}</p><p className="mt-2 text-sm capitalize text-slate-500">{current.status}</p><div className="mt-6 flex justify-center gap-3">{current.status !== "finished" && <button className="button-primary" onClick={updateSession}>{current.status === "running" ? "Pause" : "Resume"}</button>}<button className="button-secondary" onClick={finishSession}>Finish</button></div></div> : <div className="mt-6 grid grid-cols-3 gap-3">{[25, 45, 60].map((minutes) => <button key={minutes} className="button-secondary" onClick={() => chooseSession(minutes)}>{minutes} min</button>)}</div>}
+        {!current && <div className="mt-4 flex gap-2"><input className="input" type="number" min="1" max="240" value={customMinutes} onChange={(event) => setCustomMinutes(Number(event.target.value))} aria-label="Custom focus minutes" /><button className="button-primary" onClick={() => chooseSession(customMinutes)}>Custom</button></div>}
+        <p className="mt-5 text-xs text-slate-500">Focus mode is a reminder and timer. It is not Android app blocking.</p>
+      </section>
+      <section className="card" aria-labelledby="goals-heading">
+        <h2 id="goals-heading" className="text-xl font-bold">Today’s wellbeing goals</h2>
+        <label className="mt-5 block text-sm font-semibold">Daily focus goal (minutes)<input className="input mt-2" type="number" min="1" max="1440" value={state.focusGoal} onChange={(event) => setState((old) => ({ ...old, focusGoal: Number(event.target.value) }))} /></label>
+        <p className="mt-4 text-sm text-slate-600">Focus completed today: <strong>{state.focusMinutesToday} minutes</strong></p>
+        <label className="mt-5 block text-sm font-semibold">Optional social-media reminder limit (minutes)<input className="input mt-2" type="number" min="1" max="1440" value={state.socialLimit} onChange={setLimit} /></label>
+        <p className="mt-4 text-sm text-slate-600">Actual social-media usage: unavailable in this web app. Remaining time will only be shown by a future Android client after the user grants Usage Access.</p>
+        <p className="mt-5 text-xs text-slate-500">Android usage statistics require a future native mobile client and explicit system permission. No usage data is uploaded or invented here.</p>
+      </section>
+    </div>
+  </AppShell>;
+}
 
 export function CounselorDashboard() { const [rows, setRows] = useState([]); const [risk, setRisk] = useState(""); const [selected, setSelected] = useState(null); const [filter, setFilter] = useState(""); const load = () => api.get("/counselor/students", { params: risk ? { risk } : {} }).then((r) => setRows(r.data)); useEffect(load, [risk]); const distribution = ["Low", "Moderate", "High"].map((level) => ({ level, count: rows.filter((r) => [r.stress_risk, r.anxiety_risk, r.depression_risk].includes(level)).length })); const trend = rows.slice(0, 8).map((r, i) => ({ name: `Check-in ${i + 1}`, high: [r.stress_risk, r.anxiety_risk, r.depression_risk].filter((x) => x === "High").length })); const visible = rows.filter((r) => r.student_id.toLowerCase().includes(filter.toLowerCase())); return <AppShell><PageHeading eyebrow="COUNSELOR SPACE" title="Student support overview" description="Review consented records thoughtfully. No outreach is triggered automatically." action={<select className="input w-auto" value={risk} onChange={(e) => setRisk(e.target.value)}><option value="">All risk indicators</option><option>High</option><option>Moderate</option><option>Low</option></select>} /><div className="mb-6 grid gap-4 lg:grid-cols-3"><div className="card lg:col-span-2"><h2 className="mb-4 font-bold">Risk distribution</h2><ResponsiveContainer width="100%" height={210}><BarChart data={distribution}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="level" /><YAxis allowDecimals={false} /><Tooltip /><Bar dataKey="count" fill="#168f91" radius={[8, 8, 0, 0]} /></BarChart></ResponsiveContainer></div><div className="card"><h2 className="font-bold">High-risk alert panel</h2><p className="mt-3 text-4xl font-bold text-rose-600">{rows.filter((r) => [r.stress_risk, r.anxiety_risk, r.depression_risk].includes("High")).length}</p><p className="mt-2 text-sm text-slate-600">Records need careful human review.</p></div></div><div className="card mb-6"><h2 className="mb-4 font-bold">Recent indicator trend</h2><ResponsiveContainer width="100%" height={190}><LineChart data={trend}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" hide /><YAxis allowDecimals={false} /><Tooltip /><Line type="monotone" dataKey="high" stroke="#ef6f6c" strokeWidth={3} dot={{ r: 4 }} /></LineChart></ResponsiveContainer></div><div className="card overflow-x-auto"><div className="mb-4 flex flex-wrap justify-between gap-3"><h2 className="font-bold">Consented students</h2><input className="input max-w-xs" placeholder="Filter pseudonymous ID" value={filter} onChange={(e) => setFilter(e.target.value)} /></div><table className="w-full min-w-[700px] text-left text-sm"><thead><tr className="border-b border-slate-200 text-slate-500"><th className="py-3">Pseudonymous ID</th><th>Stress</th><th>Anxiety</th><th>Mood</th><th>Status</th><th /></tr></thead><tbody>{visible.map((row) => <tr className="border-b border-slate-100" key={row.prediction_id}><td className="py-4 font-mono text-xs">{row.student_id}</td><td><RiskBadge level={row.stress_risk} /></td><td><RiskBadge level={row.anxiety_risk} /></td><td><RiskBadge level={row.depression_risk} /></td><td>{row.reviewed ? "Reviewed" : "Needs review"}</td><td><button className="button-secondary" onClick={() => setSelected(row)}>Open record</button></td></tr>)}</tbody></table></div>{selected && <CaseDrawer row={selected} close={() => setSelected(null)} />}</AppShell>; }
 

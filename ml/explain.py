@@ -59,6 +59,10 @@ def top_shap_factors(
                 "label": FEATURE_LABELS.get(original_name, original_name.replace("_", " ")),
                 "contribution": round(float(value), 4),
                 "direction": "increases risk" if value > 0 else "reduces risk",
+                "explanation": (
+                    "This feature is associated with the model's estimate for this "
+                    "check-in; it does not establish causation."
+                ),
             }
         )
     return factors

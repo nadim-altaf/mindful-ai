@@ -1,7 +1,10 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import engine_from_config, inspect, pool, text
 
 from app.config import get_settings
 from app.database import Base
@@ -14,6 +17,53 @@ config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%"
 target_metadata = Base.metadata
 
 
+def reconcile_legacy_sqlite_schema(connection) -> None:
+    """Adopt a complete pre-Alembic schema only after an exact schema check."""
+    inspector = inspect(connection)
+    tables = set(inspector.get_table_names())
+    version_table = "alembic_version"
+    current_versions = (
+        set(connection.execute(text(f"SELECT version_num FROM {version_table}")).scalars())
+        if version_table in tables
+        else set()
+    )
+    application_tables = tables - {version_table}
+
+    if current_versions or not application_tables:
+        return
+
+    differences = compare_metadata(
+        MigrationContext.configure(connection),
+        target_metadata,
+    )
+    if differences:
+        raise RuntimeError(
+            "Existing SQLite schema is not an exact match for the current "
+            "application schema; refusing to stamp Alembic history. "
+            "Inspect the database before applying migrations."
+        )
+
+    head_revision = ScriptDirectory.from_config(config).get_current_head()
+    if head_revision is None:
+        raise RuntimeError("No Alembic head revision is configured.")
+
+    if version_table not in tables:
+        connection.execute(
+            text(
+                "CREATE TABLE alembic_version "
+                "(version_num VARCHAR(32) NOT NULL)"
+            )
+        )
+    connection.execute(
+        text(
+            "INSERT INTO alembic_version (version_num) "
+            "VALUES (:version_num)"
+        ),
+        {"version_num": head_revision},
+    )
+    connection.commit()
+
+
 def run_migrations_offline() -> None:
     context.configure(url=get_settings().database_url, target_metadata=target_metadata, literal_binds=True, dialect_opts={"paramstyle": "named"})
     with context.begin_transaction():
@@ -23,9 +73,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     connectable = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool)
     with connectable.connect() as connection:
+        if connection.dialect.name == "sqlite":
+            reconcile_legacy_sqlite_schema(connection)
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()
+        connection.commit()
 
 
 if context.is_offline_mode():

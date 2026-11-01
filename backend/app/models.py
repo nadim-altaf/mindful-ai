@@ -132,3 +132,95 @@ class ModelRegistry(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=False)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GuardianSettings(Base):
+    __tablename__ = "guardian_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    social_limit_minutes: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    warning_threshold_percent: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    limit_reminders_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    break_reminders_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    focus_goal_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    screen_goal_minutes: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    sleep_goal_hours: Mapped[float] = mapped_column(Float, default=8, nullable=False)
+    break_goal_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class FocusSession(Base):
+    __tablename__ = "focus_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    planned_minutes: Mapped[int] = mapped_column(Integer)
+    completed_minutes: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="completed")
+    break_reminders_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("study_tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WellbeingGoal(Base):
+    __tablename__ = "wellbeing_goals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    goal_type: Mapped[str] = mapped_column(String(30))
+    title: Mapped[str] = mapped_column(String(160))
+    target_value: Mapped[float] = mapped_column(Float)
+    unit: Mapped[str] = mapped_column(String(30))
+    period_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StudyTask(Base):
+    __tablename__ = "study_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    estimated_minutes: Mapped[int] = mapped_column(Integer)
+    priority: Mapped[str] = mapped_column(String(10), default="medium")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class PlannerPreference(Base):
+    __tablename__ = "planner_preferences"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    available_start: Mapped[str] = mapped_column(String(5), default="09:00")
+    available_end: Mapped[str] = mapped_column(String(5), default="17:00")
+    break_minutes: Mapped[int] = mapped_column(Integer, default=10)
+    commitments: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class DistractionLog(Base):
+    __tablename__ = "distraction_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    category: Mapped[str] = mapped_column(String(30))
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    focus_session_id: Mapped[int | None] = mapped_column(ForeignKey("focus_sessions.id", ondelete="SET NULL"), nullable=True)

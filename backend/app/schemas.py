@@ -1,5 +1,6 @@
 """Pydantic request and response contracts."""
 
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -91,3 +92,67 @@ class UserResponse(BaseModel):
     is_active: bool
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class GuardianSettingsRequest(BaseModel):
+    social_limit_minutes: int = Field(ge=1, le=1440)
+    warning_threshold_percent: int = Field(ge=1, le=99)
+    limit_reminders_enabled: bool = True
+    break_reminders_enabled: bool = True
+    focus_goal_minutes: int = Field(ge=1, le=1440)
+    screen_goal_minutes: int = Field(ge=1, le=1440)
+    sleep_goal_hours: float = Field(ge=1, le=24)
+    break_goal_minutes: int = Field(ge=1, le=1440)
+
+
+class FocusSessionRequest(BaseModel):
+    started_at: datetime
+    ended_at: datetime
+    planned_minutes: int = Field(ge=1, le=240)
+    completed_minutes: int = Field(ge=0, le=240)
+    status: Literal["completed", "stopped"] = "completed"
+    break_reminders_enabled: bool = True
+    task_id: int | None = Field(default=None, ge=1)
+
+
+class JournalEntryRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=10000)
+
+
+class GoalRequest(BaseModel):
+    goal_type: Literal["focus_minutes", "focus_sessions", "sleep_hours", "break_minutes", "screen_time"]
+    title: str = Field(min_length=1, max_length=160)
+    target_value: float = Field(gt=0, le=100000)
+    unit: str = Field(min_length=1, max_length=30)
+    period_days: int = Field(ge=1, le=31)
+
+
+class TaskRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=5000)
+    due_at: datetime | None = None
+    estimated_minutes: int = Field(ge=5, le=1440)
+    priority: Literal["low", "medium", "high"] = "medium"
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+
+
+class PlannerPreferenceRequest(BaseModel):
+    available_start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    available_end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    break_minutes: int = Field(ge=0, le=60)
+    commitments: list[dict] = Field(default_factory=list, max_length=20)
+
+
+class PlanRequest(BaseModel):
+    plan_date: date
+    available_start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    available_end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    break_minutes: int | None = Field(default=None, ge=0, le=60)
+    commitments: list[dict] | None = Field(default=None, max_length=20)
+
+
+class DistractionRequest(BaseModel):
+    category: Literal["social_media", "notifications", "tiredness", "other"]
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: datetime | None = None
+    focus_session_id: int | None = Field(default=None, ge=1)

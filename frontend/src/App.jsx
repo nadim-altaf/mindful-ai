@@ -2,6 +2,8 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { ProtectedRoute } from "./components";
 import { AdminPanel, Consent, CounselorDashboard, Login, Register, StudentSummary, Survey } from "./pages";
+import { GuardianDashboard } from "./GuardianDashboard";
+import { Planner } from "./Planner";
 
 function Home() {
   const { user } = useAuth();
@@ -19,6 +21,8 @@ export function App() {
     <Route path="/consent" element={<ProtectedRoute roles={["student"]}><Consent /></ProtectedRoute>} />
     <Route path="/student/survey" element={<ProtectedRoute roles={["student"]}><Survey /></ProtectedRoute>} />
     <Route path="/student/summary" element={<ProtectedRoute roles={["student"]}><StudentSummary /></ProtectedRoute>} />
+    <Route path="/student/focus" element={<ProtectedRoute roles={["student"]}><GuardianDashboard /></ProtectedRoute>} />
+    <Route path="/student/planner" element={<ProtectedRoute roles={["student"]}><Planner /></ProtectedRoute>} />
     <Route path="/counselor" element={<ProtectedRoute roles={["counselor", "admin"]}><CounselorDashboard /></ProtectedRoute>} />
     <Route path="/admin" element={<ProtectedRoute roles={["admin"]}><AdminPanel /></ProtectedRoute>} />
     <Route path="/403" element={<div className="rounded-2xl bg-white p-8 text-center"><h1 className="text-2xl font-bold">Access restricted</h1><p className="mt-2 text-slate-600">This area is not available for the current role.</p></div>} />

@@ -6,13 +6,14 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 |---|---|---|---|
 | POST | `/auth/register` | Public | Create a student account |
 | POST | `/auth/login` | Public | Issue access and refresh tokens |
+| POST | `/auth/token` | Public | OAuth2 form login for Swagger (`username` is the email) |
 | POST | `/auth/refresh` | Public with refresh token | Rotate access token |
 | POST | `/auth/logout` | Authenticated | Revoke refresh token |
 | POST | `/auth/password-reset/request` | Public | Console-stub reset request |
 | POST | `/auth/password-reset/confirm` | Public | Confirm reset token |
 | GET | `/health` | Public | Liveness |
 | GET | `/ready` | Public | Database/model readiness |
-| POST | `/consent` | Student | Give versioned consent |
+| POST | `/consent` | Student | Give versioned consent; no request body |
 | DELETE | `/consent` | Student | Withdraw consent |
 | DELETE | `/me/data` | Student | Hard-delete personal data |
 | POST | `/surveys` | Student + consent | Store PHQ-9/GAD-7/lifestyle |
@@ -34,4 +35,4 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | GET/PATCH | `/admin/models` | Admin | Model registry and activation |
 | POST | `/admin/retention/run` | Admin | Execute configured retention job |
 
-Response labels are `Low`, `Moderate`, or `High`, with confidence and SHAP factors. No route performs automatic outreach.
+Response labels are `Low`, `Moderate`, or `High`, with confidence and SHAP factors. No route performs automatic outreach. Password-reset requests currently store only a hashed token; an approved email delivery integration is still required before production use.

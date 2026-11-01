@@ -11,7 +11,7 @@ down:
 	docker compose down
 
 migrate:
-	cd backend && alembic upgrade head
+	python -m alembic -c backend/alembic.ini upgrade head
 
 seed:
 	python -m backend.scripts.seed_demo

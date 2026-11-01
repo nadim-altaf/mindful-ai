@@ -9,7 +9,7 @@ export function AppShell({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const links = user?.role === "student"
-    ? [["/student/survey", "Check-in"], ["/student/summary", "My summary"]]
+    ? [["/student/survey", "Check-in"], ["/student/summary", "My summary"], ["/student/focus", "Focus mode"], ["/student/planner", "Study planner"]]
     : user?.role === "counselor"
       ? [["/counselor", "Counselor dashboard"]]
       : [["/admin", "Admin panel"]];
@@ -48,3 +48,7 @@ export function RiskBadge({ level }) {
 }
 
 export function Loading() { return <div className="grid min-h-48 place-items-center text-slate-500">Loading your secure workspace…</div>; }
+
+export function Alert({ children, tone = "amber" }) {
+  return <div role="alert" className={`mb-5 rounded-xl border p-4 text-sm ${tone === "rose" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>{children}</div>;
+}

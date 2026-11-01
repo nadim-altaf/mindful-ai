@@ -2,7 +2,7 @@ services:
   mindful-campus-api:
     build: .
     ports:
-      - "8000:8000"
+      - "8080:8000"
     environment:
       ENVIRONMENT: production
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}

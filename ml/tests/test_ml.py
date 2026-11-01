@@ -38,3 +38,4 @@ def test_prediction_returns_level_confidence_and_factors(tmp_path: Path) -> None
     assert result["stress_risk"]["risk_level"] in {"Low", "Moderate", "High"}
     assert 0 <= result["stress_risk"]["confidence"] <= 1
     assert len(result["stress_risk"]["top_factors"]) == 5
+    assert result["stress_risk"]["top_factors"][0]["explanation"]

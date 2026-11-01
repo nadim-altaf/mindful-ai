@@ -4,7 +4,7 @@
 
 | Area | Command | Current result |
 |---|---|---|
-| ML and backend | `python -m pytest ml/tests backend/tests -q` | 12 passed |
+| ML and backend | `python -m pytest ml/tests backend/tests -q` | Run in the current environment; report the observed result |
 | Frontend | `cd frontend; npm.cmd run test` | 1 passed |
 | Frontend build | `cd frontend; npm.cmd run build` | Passed |
 | Alembic | `cd backend; alembic upgrade head` | Passed on SQLite |
