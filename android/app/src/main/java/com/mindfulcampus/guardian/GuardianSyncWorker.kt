@@ -17,8 +17,15 @@ class GuardianSyncWorker(
             val snapshot = UsageStatsRepository(applicationContext).today()
             GuardianApiFactory.create(applicationContext).uploadUsage(snapshot.toPayload())
             Result.success()
-        } catch (_: retrofit2.HttpException) {
-            Result.retry()
+        } catch (error: retrofit2.HttpException) {
+            when {
+                error.code() == 401 -> {
+                    tokenStore.clear()
+                    Result.success()
+                }
+                error.code() in 400..499 -> Result.success()
+                else -> Result.retry()
+            }
         } catch (_: java.io.IOException) {
             Result.retry()
         }
