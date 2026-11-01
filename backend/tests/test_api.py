@@ -118,6 +118,18 @@ def test_invalid_token_and_input_are_rejected(client):
     assert response.status_code == 422
 
 
+def test_legacy_prediction_requires_student_consent(client):
+    payload = {"mood": 3, "stress": 1, "sleep": 2, "connection": 2, "habits": 2}
+    assert client.post("/api/predict", json=payload).status_code == 401
+    token = register(client)
+    headers = auth(token)
+    assert client.post("/api/predict", json=payload, headers=headers).status_code == 403
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    response = client.post("/api/predict", json=payload, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["persisted"] is False
+
+
 def test_password_reset_handles_unknown_account_and_invalid_token(client):
     request = client.post(
         "/api/auth/password-reset/request",

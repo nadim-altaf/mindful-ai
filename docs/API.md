@@ -13,6 +13,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/auth/password-reset/confirm` | Public | Confirm reset token |
 | GET | `/health` | Public | Liveness |
 | GET | `/ready` | Public | Database/model readiness |
+| POST | `/predict` | Student + active consent | Compatibility-only, non-persisting estimate; new clients should use the survey workflow |
 | POST | `/consent` | Student | Give versioned consent; no request body |
 | DELETE | `/consent` | Student | Withdraw consent |
 | DELETE | `/me/data` | Student | Hard-delete personal data |

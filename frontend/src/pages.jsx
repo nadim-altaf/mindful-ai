@@ -59,7 +59,7 @@ export function StudentSummary() {
         {changes.available && <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {changes.reported_inputs.map((item) => <div key={item.name} className="rounded-xl bg-mist p-3 text-sm"><p className="font-semibold">{item.name}</p><p className="mt-1 text-slate-600">{item.direction} by {Math.abs(item.delta)} (current: {item.current})</p></div>)}
         </div>}
-        {changes.risk_indicators.length > 0 && <p className="mt-4 text-xs text-slate-500">Risk indicators are model outputs, not diagnoses. Reported score changes do not prove a change in underlying mental-health risk.</p>}
+        {changes.risk_indicators.length > 0 && <p className="mt-4 text-xs text-slate-500">Risk indicators are model outputs, not clinical conclusions. Reported score changes do not prove a change in underlying wellbeing.</p>}
       </div>
       <div className="card mt-6">
         <h2 className="font-bold">Why the model gave these indicators</h2>

@@ -1,5 +1,7 @@
 frontend/node_modules/
 frontend/dist/
+android/.gradle/
+android/build/
 .venv/
 __pycache__/
 *.py[cod]

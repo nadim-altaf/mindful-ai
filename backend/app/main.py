@@ -125,12 +125,17 @@ def ready(db: Session = Depends(get_db)) -> dict[str, str]:
 
 
 @app.post("/api/predict")
-def legacy_prediction(payload: LegacyCheckInRequest) -> dict:
-    """Backward-compatible demo endpoint for the existing unauthenticated UI.
+def legacy_prediction(
+    payload: LegacyCheckInRequest,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Compatibility prediction endpoint protected by student consent.
 
-    New integrations must use the authenticated survey/lifestyle/prediction
-    endpoints, which enforce consent and persist only approved records.
+    New integrations should use the authenticated survey and prediction
+    endpoints, which store the approved survey workflow.
     """
+    require_consent(db, user.id)
     required = ("mood", "stress", "sleep", "connection", "habits")
     result = legacy_predict([getattr(payload, key) for key in required])
     return {
@@ -139,7 +144,7 @@ def legacy_prediction(payload: LegacyCheckInRequest) -> dict:
         "confidence": result.confidence,
         "contributions": result.contributions,
         "model": "scikit-learn logistic regression",
-        "disclaimer": "Screening estimate only; not a clinical assessment.",
+        "disclaimer": "Decision-support estimate only; discuss concerns with a qualified counselor.",
         "persisted": False,
     }
 
