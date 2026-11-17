@@ -6,6 +6,9 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 |---|---|---|---|
 | POST | `/auth/register` | Public | Create a student account |
 | POST | `/auth/login` | Public | Issue access and refresh tokens |
+| POST | `/auth/mobile/login` | Public | Issue JSON access and refresh tokens for native clients |
+| POST | `/auth/mobile/refresh` | Public with JSON refresh token | Rotate native-client tokens |
+| POST | `/auth/mobile/logout` | Public with JSON refresh token | Revoke native-client refresh token |
 | POST | `/auth/token` | Public | OAuth2 form login for Swagger (`username` is the email) |
 | POST | `/auth/refresh` | Public with refresh token | Rotate access token |
 | POST | `/auth/logout` | Authenticated | Revoke refresh token |
@@ -17,6 +20,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/consent` | Student | Give versioned consent; no request body |
 | DELETE | `/consent` | Student | Withdraw consent |
 | DELETE | `/me/data` | Student | Hard-delete personal data |
+| GET | `/me/privacy` | Student | Return consent state and stored-data controls |
 | POST | `/surveys` | Student + consent | Store PHQ-9/GAD-7/lifestyle |
 | GET | `/me/history` | Student + consent | Own survey/prediction history |
 | GET | `/me/summary` | Student + consent | Latest summary |

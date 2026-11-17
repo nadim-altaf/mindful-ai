@@ -1,9 +1,51 @@
 frontend/node_modules/
 frontend/dist/
-android/.gradle/
-android/build/
+
+# Android and Gradle generated or machine-specific files
+**/.gradle/
+**/build/
+**/.kotlin/
+**/local.properties
+
+# Python environments, caches, and test output
 .venv/
+venv/
 __pycache__/
 *.py[cod]
-.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# Local environment and secret files (keep checked-in templates)
+**/.env
+**/.env.*
+!**/.env.example
+credentials/
+secrets/
+*service-account*.json
+*-credentials.json
+
+# Private databases and local data
 *.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Signing credentials and private keys
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, temporary files, and editor/OS artifacts
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db

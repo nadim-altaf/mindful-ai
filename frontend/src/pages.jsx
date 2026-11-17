@@ -41,9 +41,12 @@ function LifestyleForm({ life, setLife, onSubmit, saving }) { const set = (key, 
 
 export function StudentSummary() {
   const [data, setData] = useState(null);
+  const [intelligence, setIntelligence] = useState(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api.get("/me/summary").then((r) => setData(r.data)).catch((e) => setError(friendlyError(e)));
+    Promise.all([api.get("/me/summary"), api.get("/me/intelligence")]).then(([summary, insight]) => {
+      setData(summary.data); setIntelligence(insight.data);
+    }).catch((e) => setError(friendlyError(e)));
   }, []);
   if (error) return <AppShell><Alert>{error}</Alert></AppShell>;
   if (!data) return <AppShell><Loading /></AppShell>;
@@ -61,6 +64,13 @@ export function StudentSummary() {
         </div>}
         {changes.risk_indicators.length > 0 && <p className="mt-4 text-xs text-slate-500">Risk indicators are model outputs, not clinical conclusions. Reported score changes do not prove a change in underlying wellbeing.</p>}
       </div>
+      {intelligence?.available && <div className="card mt-6">
+        <h2 className="font-bold">Observed wellbeing patterns</h2>
+        <p className="mt-2 text-sm leading-6 text-slate-600">These explanations use only your consented records. They describe observed patterns and do not establish causes or clinical conclusions.</p>
+        {intelligence.patterns.length > 0 ? <div className="mt-4 space-y-3">{intelligence.patterns.map((pattern) => <div className="rounded-xl bg-mist p-3" key={pattern.title}><p className="font-semibold">{pattern.title}</p><p className="mt-1 text-sm text-slate-600">{pattern.detail}</p><p className="mt-1 text-xs text-slate-500">{pattern.caveat}</p></div>)}</div> : <p className="mt-4 text-sm text-slate-600">No concerning combination was identified in the available records.</p>}
+        {intelligence.suggestions.length > 0 && <div className="mt-5"><h3 className="text-sm font-semibold">Personalized, reversible suggestions</h3><ul className="mt-2 space-y-2 text-sm text-slate-600">{intelligence.suggestions.slice(0, 4).map((suggestion) => <li key={`${suggestion.type}-${suggestion.title}`}><strong>{suggestion.title}:</strong> {suggestion.message}</li>)}</ul></div>}
+        <p className="mt-4 text-xs text-slate-500">{intelligence.limitations[0]}</p>
+      </div>}
       <div className="card mt-6">
         <h2 className="font-bold">Why the model gave these indicators</h2>
         <p className="mt-2 text-sm leading-6 text-slate-600">These are associations learned from the trained model for this check-in, not causes or clinical conclusions.</p>

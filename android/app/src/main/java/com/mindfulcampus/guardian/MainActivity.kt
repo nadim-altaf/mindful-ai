@@ -87,7 +87,13 @@ private fun GuardianScreen(activity: MainActivity, viewModel: GuardianViewModel)
                                 enabled = email.isNotBlank() && password.isNotBlank()
                             ) { Text("Connect account") }
                         } else {
-                            Text("Connected as a student account. Only aggregate usage is uploaded.")
+                            Text(
+                                if (state.consentActive == true) {
+                                    "Connected with active consent. Only aggregate usage is uploaded."
+                                } else {
+                                    "Connected, but sync is paused until consent is active in the web platform."
+                                }
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = viewModel::syncNow, enabled = !state.syncing) {
                                     Text(if (state.syncing) "Syncing…" else "Sync now")

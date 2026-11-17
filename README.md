@@ -84,6 +84,12 @@ does not contain a Flutter/Android client. The web app never fabricates
 screen-time values. See [docs/DIGITAL_WELLBEING.md](docs/DIGITAL_WELLBEING.md)
 for the native integration boundary and verification requirements.
 
+The authenticated `/api/me/intelligence` endpoint combines available
+consented assessment, lifestyle, aggregate usage, focus, and distraction
+records into explainable observed trends and reversible suggestions. It
+reports limitations and does not diagnose, predict future illness, or trigger
+restrictions.
+
 ## Setup
 
 ### Windows local backend quick start

@@ -1,5 +1,7 @@
 package com.mindfulcampus.guardian
 
+import com.mindfulai.studentwellbeing.BuildConfig
+
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -14,15 +16,27 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import okhttp3.MediaType.Companion.toMediaType
 
 interface GuardianApi {
-    @POST("api/auth/login")
-    suspend fun login(@Body request: LoginRequest): TokenResponse
+    @POST("api/auth/mobile/login")
+    suspend fun login(@Body request: LoginRequest): MobileTokenResponse
+
+    @POST("api/auth/mobile/refresh")
+    suspend fun refresh(@Body request: RefreshRequest): MobileTokenResponse
+
+    @POST("api/auth/mobile/logout")
+    suspend fun logout(@Body request: RefreshRequest)
 
     @POST("api/me/device-usage")
     suspend fun uploadUsage(@Body payload: DeviceUsagePayload): Map<String, Int>
 
     @GET("api/me/recommendations")
     suspend fun recommendations(): RecommendationsResponse
+
+    @GET("api/me/privacy")
+    suspend fun privacy(): PrivacyResponse
 }
+
+@kotlinx.serialization.Serializable
+data class RefreshRequest(val refresh_token: String)
 
 class TokenStore(context: Context) {
     private val preferences = EncryptedSharedPreferences.create(
@@ -35,8 +49,13 @@ class TokenStore(context: Context) {
 
     fun get(): String? = preferences.getString("access_token", null)
 
-    fun save(token: String) {
-        preferences.edit().putString("access_token", token).apply()
+    fun getRefresh(): String? = preferences.getString("refresh_token", null)
+
+    fun save(response: MobileTokenResponse) {
+        preferences.edit()
+            .putString("access_token", response.access_token)
+            .putString("refresh_token", response.refresh_token)
+            .apply()
     }
 
     fun clear() {

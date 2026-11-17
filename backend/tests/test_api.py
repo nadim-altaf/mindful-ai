@@ -1,4 +1,26 @@
-from backend.app.models import AuditLog, User
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+
+from backend.app.models import (
+    Alert,
+    AuditLog,
+    Consent,
+    DeviceUsageSummary,
+    DistractionLog,
+    FocusSession,
+    GuardianSettings,
+    JournalEntry,
+    LifestyleLog,
+    PasswordResetToken,
+    PlannerPreference,
+    RefreshToken,
+    RiskPrediction,
+    StudyTask,
+    SurveyResponse,
+    User,
+    WellbeingGoal,
+)
 from backend.app.security import create_access_token, hash_password
 
 
@@ -86,6 +108,28 @@ def test_summary_reports_real_changes_after_second_checkin(client):
     assert values["Sleep hours"]["delta"] == -2
 
 
+def test_intelligence_endpoint_describes_consent_scoped_patterns(client):
+    token = register(client)
+    headers = auth(token)
+    assert client.get("/api/me/intelligence", headers=headers).status_code == 403
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    assert client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}, headers=headers).status_code == 200
+    assert client.post("/api/lifestyle", json={
+        "sleep_hours": 7,
+        "social_activity_per_week": 2,
+        "attendance_percentage": 80,
+        "gpa_trend": "stable",
+        "stress_level": 3,
+        "year_of_study": 2,
+    }, headers=headers).status_code == 200
+    response = client.get("/api/me/intelligence", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] is True
+    assert body["limitations"]
+    assert all("diagnos" not in suggestion["message"].lower() for suggestion in body["suggestions"])
+
+
 def test_swagger_oauth2_form_login_rejects_invalid_credentials(client):
     register(client)
     response = client.post(
@@ -93,6 +137,42 @@ def test_swagger_oauth2_form_login_rejects_invalid_credentials(client):
         data={"username": "student@example.com", "password": "wrong-password"},
     )
     assert response.status_code == 401
+
+
+def test_mobile_refresh_rotates_and_mobile_logout_revokes_token(client):
+    login = client.post("/api/auth/register", json={
+        "email": "mobile@example.com",
+        "password": "password123",
+        "full_name": "Mobile User",
+    })
+    assert login.status_code == 201
+    mobile_login = client.post("/api/auth/mobile/login", json={
+        "email": "mobile@example.com",
+        "password": "password123",
+    })
+    assert mobile_login.status_code == 200
+    raw_refresh = mobile_login.json()["refresh_token"]
+
+    rotated = client.post(
+        "/api/auth/mobile/refresh",
+        json={"refresh_token": raw_refresh},
+    )
+    assert rotated.status_code == 200
+    body = rotated.json()
+    assert body["access_token"]
+    assert body["refresh_token"] != raw_refresh
+    assert client.post(
+        "/api/auth/mobile/refresh",
+        json={"refresh_token": raw_refresh},
+    ).status_code == 401
+    assert client.post(
+        "/api/auth/mobile/logout",
+        json={"refresh_token": body["refresh_token"]},
+    ).status_code == 204
+    assert client.post(
+        "/api/auth/mobile/refresh",
+        json={"refresh_token": body["refresh_token"]},
+    ).status_code == 401
 
 
 def test_consent_rule_does_not_save_survey(client):
@@ -140,6 +220,80 @@ def test_wellbeing_assistant_is_consent_gated_and_safety_bounded(client):
     assert response.status_code == 200
     assert response.json()["safety_escalation"] is True
     assert response.json()["automated_outreach"] is False
+
+
+def test_wellbeing_assistant_escalates_common_crisis_phrases(client):
+    token = register(client)
+    headers = auth(token)
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    for message in ("I feel suicidal", "I want to die", "how can I overdose"):
+        response = client.post("/api/me/assistant", json={"message": message}, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["safety_escalation"] is True
+        assert response.json()["automated_outreach"] is False
+        assert "emergency" in response.json()["response"].lower()
+
+
+def test_delete_my_data_removes_all_student_owned_records_and_blocks_sync(client):
+    token = register(client)
+    headers = auth(token)
+    assert client.post("/api/consent", headers=headers).status_code == 200
+    assert client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}, headers=headers).status_code == 200
+    assert client.post("/api/lifestyle", json={
+        "sleep_hours": 7,
+        "social_activity_per_week": 2,
+        "attendance_percentage": 80,
+        "gpa_trend": "stable",
+        "stress_level": 3,
+        "year_of_study": 2,
+    }, headers=headers).status_code == 200
+    assert client.post("/api/me/device-usage", json={
+        "captured_at": "2026-11-03T10:00:00Z",
+        "total_minutes": 100,
+        "social_minutes": 40,
+        "app_breakdown": {"Example": 40},
+    }, headers=headers).status_code == 201
+    assert client.post("/api/me/journal", json={"content": "private journal"}, headers=headers).status_code == 201
+    assert client.post("/api/me/goals", json={
+        "goal_type": "focus_minutes", "title": "Focus", "target_value": 60, "unit": "minutes", "period_days": 7,
+    }, headers=headers).status_code == 201
+    assert client.post("/api/me/planner/tasks", json={
+        "title": "Assignment", "estimated_minutes": 30, "priority": "high", "status": "pending",
+    }, headers=headers).status_code == 201
+    assert client.post("/api/me/planner/distractions", json={"category": "social_media"}, headers=headers).status_code == 201
+    assert client.post("/api/me/guardian/focus-sessions", json={
+        "started_at": "2026-11-03T10:00:00Z", "ended_at": "2026-11-03T10:30:00Z",
+        "planned_minutes": 30, "completed_minutes": 30,
+    }, headers=headers).status_code == 201
+
+    with client.session_factory() as session:
+        user = session.scalar(select(User).where(User.email == "student@example.com"))
+        user_id = user.id
+        session.add_all([
+            GuardianSettings(user_id=user_id),
+            PlannerPreference(user_id=user_id, commitments=[]),
+            RefreshToken(user_id=user_id, token_hash="refresh-test", expires_at=datetime.now(timezone.utc)),
+            PasswordResetToken(user_id=user_id, token_hash="reset-test", expires_at=datetime.now(timezone.utc)),
+            RiskPrediction(user_id=user_id, stress_risk="Moderate", anxiety_risk="Low", depression_risk="Low", confidence={}, top_factors={}),
+        ])
+        session.commit()
+        prediction = session.scalar(select(RiskPrediction).where(RiskPrediction.user_id == user_id))
+        session.add(Alert(prediction_id=prediction.id, user_id=user_id, reason="test"))
+        session.commit()
+
+    assert client.delete("/api/me/data", headers=headers).status_code == 200
+    with client.session_factory() as session:
+        user = session.scalar(select(User).where(User.email == "student@example.com"))
+        for model in (
+            Consent, SurveyResponse, LifestyleLog, RiskPrediction, Alert, RefreshToken,
+            PasswordResetToken, GuardianSettings, FocusSession, JournalEntry,
+            WellbeingGoal, StudyTask, PlannerPreference, DistractionLog, DeviceUsageSummary,
+        ):
+            assert session.query(model).filter_by(user_id=user.id).count() == 0
+    assert client.get("/api/me/privacy", headers=headers).json()["consent_active"] is False
+    assert client.post("/api/me/device-usage", json={
+        "captured_at": "2026-11-03T10:00:00Z", "total_minutes": 1, "social_minutes": 0, "app_breakdown": {},
+    }, headers=headers).status_code == 403
 
 
 def test_password_reset_handles_unknown_account_and_invalid_token(client):

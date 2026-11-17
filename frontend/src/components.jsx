@@ -1,4 +1,4 @@
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 
 export function Disclaimer() {
@@ -33,9 +33,7 @@ export function ProtectedRoute({ children, roles }) {
 }
 
 function NavigateTo({ to }) {
-  const navigate = useNavigate();
-  navigate(to);
-  return null;
+  return <Navigate to={to} replace />;
 }
 
 export function PageHeading({ eyebrow, title, description, action }) {

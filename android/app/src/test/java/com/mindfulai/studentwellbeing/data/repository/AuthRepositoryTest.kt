@@ -1,0 +1,167 @@
+package com.mindfulai.studentwellbeing.data.repository
+
+import com.mindfulai.studentwellbeing.core.common.DispatcherProvider
+import com.mindfulai.studentwellbeing.core.common.Resource
+import com.mindfulai.studentwellbeing.core.datastore.TokenDataStore
+import com.mindfulai.studentwellbeing.data.remote.MindfulAiApi
+import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.MessageResponseDto
+import com.mindfulai.studentwellbeing.data.remote.dto.MobileTokenResponseDto
+import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.RegisterResponseDto
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AuthRepositoryTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var api: MindfulAiApi
+    private lateinit var tokenDataStore: TokenDataStore
+    private lateinit var repository: AuthRepositoryImpl
+
+    private val testDispatchers = object : DispatcherProvider {
+        override val main: CoroutineDispatcher get() = testDispatcher
+        override val io: CoroutineDispatcher get() = testDispatcher
+        override val default: CoroutineDispatcher get() = testDispatcher
+        override val unconfined: CoroutineDispatcher get() = testDispatcher
+    }
+
+    @Before
+    fun setUp() {
+        api = mockk()
+        tokenDataStore = mockk(relaxed = true)
+        coEvery { tokenDataStore.isLoggedInFlow } returns flowOf(false)
+        coEvery { tokenDataStore.userEmailFlow } returns flowOf(null)
+        coEvery { tokenDataStore.userRoleFlow } returns flowOf(null)
+
+        repository = AuthRepositoryImpl(api, tokenDataStore, testDispatchers)
+    }
+
+    @Test
+    fun login_success_savesTokensAndReturnsDomainTokens() = runTest(testDispatcher) {
+        val dto = MobileTokenResponseDto(
+            accessToken = "access_token_abc",
+            refreshToken = "refresh_token_xyz",
+            role = "student"
+        )
+        coEvery { api.login(LoginRequestDto("student@mindfulai.edu", "pass123")) } returns dto
+
+        val result = repository.login("student@mindfulai.edu", "pass123")
+
+        assertTrue(result is Resource.Success)
+        val tokens = (result as Resource.Success).data
+        assertEquals("access_token_abc", tokens.accessToken)
+        assertEquals("refresh_token_xyz", tokens.refreshToken)
+        assertEquals("student", tokens.role)
+        assertEquals("student@mindfulai.edu", tokens.email)
+
+        coVerify(exactly = 1) {
+            tokenDataStore.saveTokens(
+                accessToken = "access_token_abc",
+                refreshToken = "refresh_token_xyz",
+                role = "student",
+                email = "student@mindfulai.edu"
+            )
+        }
+    }
+
+    @Test
+    fun login_failure_returnsErrorResource() = runTest(testDispatcher) {
+        val errorResponse = Response.error<MobileTokenResponseDto>(
+            401,
+            """{"detail": "Invalid credentials"}""".toResponseBody("application/json".toMediaTypeOrNull())
+        )
+        coEvery {
+            api.login(any())
+        } throws HttpException(errorResponse)
+
+        val result = repository.login("student@mindfulai.edu", "wrongpass")
+
+        assertTrue(result is Resource.Error)
+        assertEquals("Invalid credentials", (result as Resource.Error).message)
+    }
+
+    @Test
+    fun register_success_withAutoLogin_returnsRegistrationResult() = runTest(testDispatcher) {
+        val registerDto = RegisterResponseDto(
+            accessToken = "reg_access_token",
+            tokenType = "bearer",
+            role = "student"
+        )
+        val loginDto = MobileTokenResponseDto(
+            accessToken = "mobile_access_token",
+            refreshToken = "mobile_refresh_token",
+            role = "student"
+        )
+        coEvery { api.register(RegisterRequestDto("student@mindfulai.edu", "password123", "Alex Morgan")) } returns registerDto
+        coEvery { api.login(LoginRequestDto("student@mindfulai.edu", "password123")) } returns loginDto
+
+        val result = repository.register("student@mindfulai.edu", "password123", "Alex Morgan")
+
+        assertTrue(result is Resource.Success)
+        val regResult = (result as Resource.Success).data
+        assertEquals("student@mindfulai.edu", regResult.email)
+        assertTrue(regResult.autoLoginSucceeded)
+        assertEquals("mobile_access_token", regResult.tokens?.accessToken)
+    }
+
+    @Test
+    fun register_success_withFailedAutoLogin_preservesAccountCreation() = runTest(testDispatcher) {
+        val registerDto = RegisterResponseDto(
+            accessToken = "reg_access_token",
+            tokenType = "bearer",
+            role = "student"
+        )
+        coEvery { api.register(RegisterRequestDto("student@mindfulai.edu", "password123", "Alex Morgan")) } returns registerDto
+        coEvery { api.login(LoginRequestDto("student@mindfulai.edu", "password123")) } throws RuntimeException("Network timeout on auto-login")
+
+        val result = repository.register("student@mindfulai.edu", "password123", "Alex Morgan")
+
+        assertTrue(result is Resource.Success)
+        val regResult = (result as Resource.Success).data
+        assertEquals("student@mindfulai.edu", regResult.email)
+        org.junit.Assert.assertFalse(regResult.autoLoginSucceeded)
+    }
+
+    @Test
+    fun register_failure_returnsErrorResource() = runTest(testDispatcher) {
+        val errorResponse = Response.error<RegisterResponseDto>(
+            409,
+            """{"detail": "Email is already registered."}""".toResponseBody("application/json".toMediaTypeOrNull())
+        )
+        coEvery { api.register(any()) } throws HttpException(errorResponse)
+
+        val result = repository.register("existing@mindfulai.edu", "password123", "Alex Morgan")
+
+        assertTrue(result is Resource.Error)
+        assertEquals("Email is already registered.", (result as Resource.Error).message)
+    }
+
+    @Test
+    fun requestPasswordReset_success_returnsMessage() = runTest(testDispatcher) {
+        coEvery {
+            api.requestPasswordReset(PasswordResetRequestDto("student@mindfulai.edu"))
+        } returns MessageResponseDto("If the account exists, reset instructions were sent.")
+
+        val result = repository.requestPasswordReset("student@mindfulai.edu")
+
+        assertTrue(result is Resource.Success)
+        assertEquals("If the account exists, reset instructions were sent.", (result as Resource.Success).data)
+    }
+}

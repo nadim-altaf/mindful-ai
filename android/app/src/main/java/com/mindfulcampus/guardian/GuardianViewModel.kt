@@ -28,6 +28,7 @@ data class GuardianUiState(
     val selectedPackages: Set<String> = emptySet(),
     val message: String? = null,
     val isLoggedIn: Boolean = false,
+    val consentActive: Boolean? = null,
     val syncing: Boolean = false,
     val recommendations: List<Recommendation> = emptyList()
 )
@@ -87,9 +88,18 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                     _state.value = _state.value.copy(message = "Only student accounts can connect the Guardian.")
                     return@launch
                 }
-                tokenStore.save(response.access_token)
+                tokenStore.save(response)
+                val privacy = api.privacy()
                 scheduleSync()
-                _state.value = _state.value.copy(isLoggedIn = true, message = "Connected. Sync is still controlled by your consent.")
+                _state.value = _state.value.copy(
+                    isLoggedIn = true,
+                    consentActive = privacy.consent_active,
+                    message = if (privacy.consent_active) {
+                        "Connected. Aggregate sync is enabled by your active consent."
+                    } else {
+                        "Connected. Give consent in the web platform before syncing usage."
+                    }
+                )
             } catch (error: HttpException) {
                 _state.value = _state.value.copy(message = "Sign-in failed (${error.code()}). Check your account and API address.")
             } catch (_: IOException) {
@@ -99,9 +109,18 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun logout() {
+        val refresh = tokenStore.getRefresh()
+        viewModelScope.launch(Dispatchers.IO) {
+            refresh?.let { runCatching { api.logout(RefreshRequest(it)) } }
+        }
         tokenStore.clear()
         WorkManager.getInstance(context).cancelUniqueWork(SYNC_WORK_NAME)
-        _state.value = _state.value.copy(isLoggedIn = false, recommendations = emptyList(), message = "Disconnected. Device usage remains on this device.")
+        _state.value = _state.value.copy(
+            isLoggedIn = false,
+            consentActive = null,
+            recommendations = emptyList(),
+            message = "Disconnected. Device usage remains on this device."
+        )
     }
 
     fun syncNow() {
@@ -112,11 +131,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             }
             _state.value = _state.value.copy(syncing = true, message = null)
             try {
+                val privacy = privacyWithRefresh()
+                if (!privacy.consent_active) {
+                    _state.value = _state.value.copy(
+                        consentActive = false,
+                        syncing = false,
+                        message = "Sync is paused until active consent is given in the web platform."
+                    )
+                    return@launch
+                }
                 val snapshot = _state.value.usage ?: repository.today()
-                api.uploadUsage(snapshot.toPayload())
+                uploadWithRefresh(snapshot)
                 val recommendations = api.recommendations().recommendations
                 _state.value = _state.value.copy(
                     usage = snapshot,
+                    consentActive = true,
                     recommendations = recommendations,
                     syncing = false,
                     message = "Aggregate usage synced. Raw app details remain on this device."
@@ -148,6 +177,31 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             context.packageName
         )
         return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private suspend fun uploadWithRefresh(snapshot: UsageSnapshot) {
+        try {
+            api.uploadUsage(snapshot.toPayload())
+        } catch (error: HttpException) {
+            if (error.code() != 401) throw error
+            refreshAccessToken()
+            api.uploadUsage(snapshot.toPayload())
+        }
+    }
+
+    private suspend fun refreshAccessToken() {
+        val refresh = tokenStore.getRefresh() ?: throw IOException("Missing refresh token")
+        tokenStore.save(api.refresh(RefreshRequest(refresh)))
+    }
+
+    private suspend fun privacyWithRefresh(): PrivacyResponse {
+        return try {
+            api.privacy()
+        } catch (error: HttpException) {
+            if (error.code() != 401) throw error
+            refreshAccessToken()
+            api.privacy()
+        }
     }
 
     private fun scheduleSync() {

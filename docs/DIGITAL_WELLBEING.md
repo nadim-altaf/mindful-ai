@@ -16,6 +16,10 @@ at `/student/focus`. It provides:
 - A weekly report based only on real check-ins and saved focus sessions.
 - User-owned personal goals with progress based on actual focus sessions or
   lifestyle check-ins.
+- A consent-scoped `/api/me/intelligence` endpoint that compares available
+  check-ins, lifestyle logs, aggregate device usage, focus sessions, and
+  distraction logs. It returns observed trends, combinations, evidence-backed
+  suggestions, and explicit limitations.
 
 Settings, goals, focus sessions, journal entries, and reports require active
 student consent. Consent withdrawal makes these endpoints unavailable, and the
@@ -53,6 +57,15 @@ preferences, and distraction logs behind active consent. It does not access a
 calendar, claim an optimal schedule, or fabricate screen-time measurements.
 Tasks that do not fit are returned with an explanation. Manual rearrangement
 of generated blocks and recurring calendar commitments are future work.
+
+## Wellbeing intelligence boundary
+
+The intelligence engine is deliberately transparent and non-clinical. It
+compares recent records and labels changes as observed signals; it does not
+predict future illness, diagnose conditions, infer missing usage, or claim
+that a correlation is causal. Suggestions are reversible and remain under
+student control. A model score must never automatically enable an app
+restriction.
 
 ## Testing
 

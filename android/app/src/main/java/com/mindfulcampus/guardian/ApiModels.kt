@@ -16,6 +16,14 @@ data class TokenResponse(
 )
 
 @Serializable
+data class MobileTokenResponse(
+    val access_token: String,
+    val refresh_token: String,
+    val token_type: String = "bearer",
+    val role: String
+)
+
+@Serializable
 data class DeviceUsagePayload(
     val captured_at: String,
     val total_minutes: Int,
@@ -35,4 +43,14 @@ data class Recommendation(
 data class RecommendationsResponse(
     val recommendations: List<Recommendation>,
     val usage_connected: Boolean
+)
+
+@Serializable
+data class PrivacyResponse(
+    val consent_active: Boolean,
+    val consent_version: String? = null,
+    val device_usage_connected: Boolean = false,
+    val device_usage_message: String = "",
+    val stored_data: List<String> = emptyList(),
+    val controls: List<String> = emptyList()
 )

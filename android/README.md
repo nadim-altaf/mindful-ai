@@ -45,7 +45,9 @@ browsing contents are never part of the integration contract.
 The current companion includes:
 
 - student login using the existing FastAPI account;
-- Android Keystore-backed encrypted access-token storage;
+- Android Keystore-backed encrypted access and refresh-token storage;
+- native JSON token rotation and logout;
+- explicit privacy-state check before manual or background synchronization;
 - manual aggregate synchronization;
 - a six-hour network-constrained WorkManager synchronization job;
 - explicit handling for inactive consent and unavailable services.

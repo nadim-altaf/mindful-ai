@@ -23,6 +23,9 @@ from .schemas import (
     LegacyCheckInRequest,
     LifestyleRequest,
     LoginRequest,
+    MobileLogoutRequest,
+    MobileRefreshRequest,
+    MobileTokenResponse,
     PasswordResetConfirm,
     PasswordResetRequest,
     PredictionResponse,
@@ -44,6 +47,7 @@ from .schemas import (
 )
 from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
 from .model import predict as legacy_predict
+from ml.intelligence import analyze_wellbeing
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -158,6 +162,24 @@ def issue_tokens(db: Session, user: User, response: Response) -> TokenResponse:
     return TokenResponse(access_token=create_access_token(str(user.id), user.role), role=user.role)
 
 
+def issue_mobile_tokens(db: Session, user: User) -> MobileTokenResponse:
+    refresh = new_opaque_token()
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_opaque_token(refresh),
+            expires_at=datetime.now(timezone.utc).replace(microsecond=0)
+            + timedelta(days=settings.refresh_token_days),
+        )
+    )
+    db.commit()
+    return MobileTokenResponse(
+        access_token=create_access_token(str(user.id), user.role),
+        role=user.role,
+        refresh_token=refresh,
+    )
+
+
 def authenticate_user(db: Session, email: str, password: str) -> User:
     """Authenticate credentials for both JSON and OAuth2 form login flows."""
     user = db.scalar(select(User).where(User.email == email.lower()))
@@ -199,6 +221,14 @@ def login(request: Request, payload: Annotated[LoginRequest, Body()], response: 
     return issue_tokens(db, user, response)
 
 
+@app.post("/api/auth/mobile/login", response_model=MobileTokenResponse)
+@limiter.limit("10/minute")
+def mobile_login(request: Request, payload: Annotated[LoginRequest, Body()], db: Session = Depends(get_db)) -> MobileTokenResponse:
+    """Issue JSON access and refresh tokens for native clients."""
+    user = authenticate_user(db, payload.email, payload.password)
+    return issue_mobile_tokens(db, user)
+
+
 @app.post("/api/auth/token", response_model=TokenResponse)
 @limiter.limit("10/minute")
 def oauth2_token(
@@ -230,6 +260,57 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         raise HTTPException(status_code=401, detail="User is inactive or missing.")
     issued = issue_tokens(db, user, response)
     return RefreshResponse(access_token=issued.access_token, role=issued.role)
+
+
+def rotate_refresh_token(raw: str, db: Session) -> tuple[User, str]:
+    token = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_opaque_token(raw),
+            RefreshToken.revoked_at.is_(None),
+        )
+    )
+    if token is None or is_expired(token.expires_at):
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
+    token.revoked_at = datetime.now(timezone.utc)
+    user = db.get(User, token.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="User is inactive or missing.")
+    replacement = new_opaque_token()
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_opaque_token(replacement),
+            expires_at=datetime.now(timezone.utc).replace(microsecond=0)
+            + timedelta(days=settings.refresh_token_days),
+        )
+    )
+    db.commit()
+    return user, replacement
+
+
+@app.post("/api/auth/mobile/refresh", response_model=MobileTokenResponse)
+def mobile_refresh(payload: MobileRefreshRequest, db: Session = Depends(get_db)) -> MobileTokenResponse:
+    """Rotate a refresh token for native clients without browser cookies."""
+    user, refresh_token = rotate_refresh_token(payload.refresh_token, db)
+    return MobileTokenResponse(
+        access_token=create_access_token(str(user.id), user.role),
+        role=user.role,
+        refresh_token=refresh_token,
+    )
+
+
+@app.post("/api/auth/mobile/logout", status_code=204, response_model=None)
+def mobile_logout(payload: MobileLogoutRequest, db: Session = Depends(get_db)) -> Response:
+    token = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_opaque_token(payload.refresh_token),
+            RefreshToken.revoked_at.is_(None),
+        )
+    )
+    if token is not None:
+        token.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/auth/logout", status_code=204, response_model=None)
@@ -580,6 +661,35 @@ def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) 
     return {"recommendations": recommendations, "usage_connected": usage is not None}
 
 
+@app.get("/api/me/intelligence")
+def wellbeing_intelligence(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    """Explain observed wellbeing and digital-behaviour changes from owned data."""
+    require_consent(db, user.id)
+    surveys = list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all())
+    lifestyles = list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc()).limit(2)).all())
+    usage = list(db.scalars(select(DeviceUsageSummary).where(DeviceUsageSummary.user_id == user.id).order_by(DeviceUsageSummary.captured_at.desc(), DeviceUsageSummary.id.desc()).limit(2)).all())
+    now = utc_now()
+    current_start = now - timedelta(days=7)
+    previous_start = now - timedelta(days=14)
+    current_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= current_start)).all()
+    previous_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= previous_start, FocusSession.started_at < current_start)).all()
+    current_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= current_start)).all()
+    previous_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= previous_start, DistractionLog.occurred_at < current_start)).all()
+    result = analyze_wellbeing(
+        current_survey=surveys[0].__dict__ if surveys else None,
+        previous_survey=surveys[1].__dict__ if len(surveys) > 1 else None,
+        current_lifestyle=lifestyles[0].__dict__ if lifestyles else None,
+        previous_lifestyle=lifestyles[1].__dict__ if len(lifestyles) > 1 else None,
+        current_usage=usage[0].__dict__ if usage else None,
+        previous_usage=usage[1].__dict__ if len(usage) > 1 else None,
+        focus_minutes_current=sum(row.completed_minutes for row in current_focus),
+        focus_minutes_previous=sum(row.completed_minutes for row in previous_focus),
+        distractions_current=len(current_distractions),
+        distractions_previous=len(previous_distractions),
+    )
+    return result
+
+
 @app.post("/api/me/assistant")
 def wellbeing_assistant(
     payload: AssistantRequest,
@@ -599,6 +709,11 @@ def wellbeing_assistant(
         "hurt myself",
         "self harm",
         "suicide",
+        "suicidal",
+        "want to die",
+        "don't want to live",
+        "dont want to live",
+        "overdose",
         "can't stay safe",
         "cannot stay safe",
     )

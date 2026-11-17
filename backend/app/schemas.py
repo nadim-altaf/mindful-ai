@@ -41,6 +41,18 @@ class RefreshResponse(BaseModel):
     role: Role
 
 
+class MobileRefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=256)
+
+
+class MobileTokenResponse(RefreshResponse):
+    refresh_token: str
+
+
+class MobileLogoutRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=256)
+
+
 class PasswordResetRequest(BaseModel):
     email: EmailStr
 

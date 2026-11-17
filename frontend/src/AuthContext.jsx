@@ -3,8 +3,18 @@ import { api } from "./api";
 
 const AuthContext = createContext(null);
 
+function readStoredUser() {
+  try {
+    return JSON.parse(sessionStorage.getItem("mindful_user") || "null");
+  } catch {
+    sessionStorage.removeItem("mindful_user");
+    sessionStorage.removeItem("mindful_token");
+    return null;
+  }
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => JSON.parse(sessionStorage.getItem("mindful_user") || "null"));
+  const [user, setUser] = useState(readStoredUser);
 
   async function login(email, password) {
     const { data } = await api.post("/auth/login", { email, password });

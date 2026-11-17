@@ -39,3 +39,24 @@ def test_prediction_returns_level_confidence_and_factors(tmp_path: Path) -> None
     assert 0 <= result["stress_risk"]["confidence"] <= 1
     assert len(result["stress_risk"]["top_factors"]) == 5
     assert result["stress_risk"]["top_factors"][0]["explanation"]
+
+
+def test_prediction_explanations_are_finite_and_non_clinical_for_missing_inputs() -> None:
+    data = generate_dataset(180, seed=10)
+    artifact = {
+        "pipeline": build_pipeline(make_models()["logistic_regression"]).fit(
+            data[FEATURE_COLUMNS], data["stress_risk"]
+        ),
+        "feature_names": FEATURE_COLUMNS,
+        "model_name": "logistic_regression",
+    }
+    student = {name: None for name in FEATURE_COLUMNS}
+    student["phq9_total"] = 6
+    result = predict_student(student, {"stress_risk": artifact, "anxiety_risk": artifact, "depression_risk": artifact})
+    for target in result.values():
+        assert 0 <= target["confidence"] <= 1
+        for factor in target["top_factors"]:
+            assert factor["feature"]
+            assert factor["explanation"]
+            assert "diagnos" not in factor["explanation"].lower()
+            assert "caus" in factor["explanation"].lower()

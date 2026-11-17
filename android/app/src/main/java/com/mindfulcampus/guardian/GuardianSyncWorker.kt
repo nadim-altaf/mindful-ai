@@ -15,7 +15,24 @@ class GuardianSyncWorker(
 
         return try {
             val snapshot = UsageStatsRepository(applicationContext).today()
-            GuardianApiFactory.create(applicationContext).uploadUsage(snapshot.toPayload())
+            val api = GuardianApiFactory.create(applicationContext)
+            val privacy = try {
+                api.privacy()
+            } catch (error: retrofit2.HttpException) {
+                if (error.code() != 401) throw error
+                val refresh = tokenStore.getRefresh() ?: return Result.success()
+                tokenStore.save(api.refresh(RefreshRequest(refresh)))
+                api.privacy()
+            }
+            if (!privacy.consent_active) return Result.success()
+            try {
+                api.uploadUsage(snapshot.toPayload())
+            } catch (error: retrofit2.HttpException) {
+                if (error.code() != 401) throw error
+                val refresh = tokenStore.getRefresh() ?: return Result.success()
+                tokenStore.save(api.refresh(RefreshRequest(refresh)))
+                api.uploadUsage(snapshot.toPayload())
+            }
             Result.success()
         } catch (error: retrofit2.HttpException) {
             when {
