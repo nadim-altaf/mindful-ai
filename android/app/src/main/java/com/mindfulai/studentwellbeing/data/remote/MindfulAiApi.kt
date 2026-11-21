@@ -17,7 +17,6 @@ import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetConfirmDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PrivacyResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RecommendationsResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
-import com.mindfulai.studentwellbeing.data.remote.dto.RegisterResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.UserResponseDto
 import retrofit2.Response
 import retrofit2.http.Body
@@ -35,10 +34,10 @@ interface MindfulAiApi {
         @Body request: LoginRequestDto
     ): MobileTokenResponseDto
 
-    @POST("api/auth/register")
+    @POST("api/auth/mobile/register")
     suspend fun register(
         @Body request: RegisterRequestDto
-    ): RegisterResponseDto
+    ): MobileTokenResponseDto
 
     @POST("api/auth/mobile/refresh")
     suspend fun refresh(

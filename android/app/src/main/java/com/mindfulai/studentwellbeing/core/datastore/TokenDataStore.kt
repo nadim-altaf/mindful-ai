@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -41,16 +42,16 @@ class TokenDataStore @Inject constructor(
     }
 
     val accessTokenFlow: Flow<String?> = context.tokenDataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
         .transform { preferences -> emit(readAndMigrate(KEY_ACCESS_TOKEN, preferences[KEY_ACCESS_TOKEN])) }
+        .catch { exception ->
+            if (exception is IOException) emit(null) else throw exception
+        }
 
     val refreshTokenFlow: Flow<String?> = context.tokenDataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
         .transform { preferences -> emit(readAndMigrate(KEY_REFRESH_TOKEN, preferences[KEY_REFRESH_TOKEN])) }
+        .catch { exception ->
+            if (exception is IOException) emit(null) else throw exception
+        }
 
     val userEmailFlow: Flow<String?> = context.tokenDataStore.data
         .catch { exception ->
@@ -93,14 +94,38 @@ class TokenDataStore @Inject constructor(
 
     private suspend fun readAndMigrate(key: androidx.datastore.preferences.core.Preferences.Key<String>, stored: String?): String? {
         if (stored.isNullOrBlank()) return stored
-        if (!stored.startsWith(ENCRYPTED_PREFIX)) {
-            val ciphertext = encrypt(stored)
-            context.tokenDataStore.edit { preferences ->
-                if (preferences[key] == stored) preferences[key] = ciphertext
+        return try {
+            if (!stored.startsWith(ENCRYPTED_PREFIX)) {
+                val ciphertext = encrypt(stored)
+                context.tokenDataStore.edit { preferences ->
+                    if (preferences[key] == stored) preferences[key] = ciphertext
+                }
+                stored
+            } else {
+                decrypt(stored.removePrefix(ENCRYPTED_PREFIX))
             }
-            return stored
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            throw failure
+        } catch (_: Exception) {
+            // Corrupt ciphertext or a lost/invalidated Keystore key must fail
+            // closed without crashing the app or returning plaintext tokens.
+            discardUnreadableSession()
+            null
         }
-        return decrypt(stored.removePrefix(ENCRYPTED_PREFIX))
+    }
+
+    private suspend fun discardUnreadableSession() {
+        context.tokenDataStore.edit { preferences ->
+            preferences.remove(KEY_ACCESS_TOKEN)
+            preferences.remove(KEY_REFRESH_TOKEN)
+            preferences.remove(KEY_ROLE)
+            preferences.remove(KEY_USER_EMAIL)
+        }
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS)
+        }
     }
 
     private fun encrypt(plainText: String): String {

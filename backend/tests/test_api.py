@@ -1,8 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Barrier, Event
 from time import sleep
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -26,7 +27,8 @@ from backend.app.models import (
     User,
     WellbeingGoal,
 )
-from backend.app.security import create_access_token, hash_password
+from backend.app.security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
+from backend.app.schemas import PasswordResetConfirm
 import backend.app.main as main_module
 from backend.app.database import Base
 
@@ -39,6 +41,18 @@ def register(client, email="student@example.com", role="student"):
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+def access_for(session, user):
+    family_id = new_opaque_token()
+    session.add(RefreshToken(
+        user_id=user.id,
+        token_hash=hash_opaque_token(new_opaque_token()),
+        family_id=family_id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+    ))
+    session.commit()
+    return create_access_token(str(user.id), user.role, family_id)
 
 
 def grant_all(client, headers):
@@ -55,6 +69,33 @@ def test_registration_login_and_role_restriction(client):
     login = client.post("/api/auth/login", json={"email": "student@example.com", "password": "password123"})
     assert login.status_code == 200
     assert client.get("/api/counselor/students", headers=auth(token)).status_code == 403
+
+
+def test_locked_and_unknown_accounts_share_generic_login_failure(client):
+    register(client, "lockout@example.com")
+    unknown = client.post("/api/auth/login", json={"email": "unknown@example.com", "password": "wrong-password"})
+    for _ in range(main_module.settings.login_max_failures):
+        locked = client.post("/api/auth/login", json={"email": "lockout@example.com", "password": "wrong-password"})
+    locked_correct_password = client.post("/api/auth/login", json={
+        "email": "lockout@example.com", "password": "password123",
+    })
+    assert unknown.status_code == locked.status_code == locked_correct_password.status_code == 401
+    assert unknown.json() == locked.json() == locked_correct_password.json()
+
+
+def test_inactive_account_cannot_start_a_new_session(client):
+    with client.session_factory() as session:
+        user = User(
+            email="inactive@example.com",
+            password_hash=hash_password("password123"),
+            full_name="Inactive User",
+            is_active=False,
+        )
+        session.add(user)
+        session.commit()
+    response = client.post("/api/auth/login", json={"email": "inactive@example.com", "password": "password123"})
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Incorrect email or password."}
 
 
 def test_swagger_oauth2_form_login_and_protected_endpoint(client):
@@ -185,10 +226,150 @@ def test_mobile_refresh_rotates_and_mobile_logout_revokes_token(client):
         "/api/auth/mobile/logout",
         json={"refresh_token": body["refresh_token"]},
     ).status_code == 204
+    assert client.get("/api/me/privacy", headers=auth(body["access_token"])).status_code == 401
     assert client.post(
         "/api/auth/mobile/refresh",
         json={"refresh_token": body["refresh_token"]},
     ).status_code == 401
+
+
+def test_mobile_registration_issues_one_native_session_without_browser_cookie(client):
+    response = client.post("/api/auth/mobile/register", json={
+        "email": "native@example.com",
+        "password": "secure-password-123",
+        "full_name": "Native User",
+    })
+    assert response.status_code == 201
+    assert response.json()["access_token"]
+    assert response.json()["refresh_token"]
+    assert "mindful_refresh" not in response.headers.get("set-cookie", "")
+    with client.session_factory() as session:
+        user_id = session.scalar(select(User.id).where(User.email == "native@example.com"))
+        sessions = session.scalars(select(RefreshToken).where(RefreshToken.user_id == user_id)).all()
+        assert len(sessions) == 1
+        assert sessions[0].family_id
+
+
+def test_cookie_logout_revokes_refresh_family_and_active_access_tokens(client):
+    registration = client.post("/api/auth/register", json={
+        "email": "web-session@example.com",
+        "password": "secure-password-123",
+        "full_name": "Web Session",
+    })
+    assert registration.status_code == 201
+    assert "httponly" in registration.headers["set-cookie"].lower()
+    logout = client.post("/api/auth/logout")
+    assert logout.status_code == 204
+    assert client.get(
+        "/api/me/privacy",
+        headers=auth(registration.json()["access_token"]),
+    ).status_code == 401
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+def test_refresh_token_rotation_is_atomic_under_concurrent_requests(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'refresh-race.db'}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    raw = new_opaque_token()
+    family_id = new_opaque_token()
+    with sessions() as setup:
+        user = User(
+            email="refresh-race@example.com",
+            password_hash=hash_password("secure-password-123"),
+            full_name="Refresh Race",
+        )
+        setup.add(user)
+        setup.commit()
+        user_id = user.id
+        setup.add(RefreshToken(
+            user_id=user_id,
+            token_hash=hash_opaque_token(raw),
+            family_id=family_id,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        ))
+        setup.commit()
+
+    start = Barrier(2)
+
+    def rotate():
+        start.wait(timeout=5)
+        with sessions() as session:
+            try:
+                return main_module.rotate_refresh_token(raw, session)[1]
+            except HTTPException:
+                return 401
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = [pool.submit(rotate), pool.submit(rotate)]
+        results = [future.result(timeout=10) for future in outcomes]
+    assert sum(isinstance(result, str) for result in results) == 1
+    assert 401 in results
+    with sessions() as session:
+        active = session.scalars(select(RefreshToken).where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.family_id == family_id,
+            RefreshToken.revoked_at.is_(None),
+        )).all()
+        assert len(active) == 1
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+def test_password_reset_token_can_be_consumed_only_once_concurrently(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'password-reset-race.db'}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    raw = new_opaque_token()
+    with sessions() as setup:
+        user = User(
+            email="reset-race@example.com",
+            password_hash=hash_password("original-password-123"),
+            full_name="Reset Race",
+        )
+        setup.add(user)
+        setup.commit()
+        user_id = user.id
+        setup.add(PasswordResetToken(
+            user_id=user_id,
+            token_hash=hash_opaque_token(raw),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+        ))
+        setup.commit()
+
+    start = Barrier(2)
+
+    def confirm(password):
+        start.wait(timeout=5)
+        with sessions() as session:
+            try:
+                main_module.confirm_password_reset(
+                    PasswordResetConfirm(token=raw, new_password=password),
+                    session,
+                )
+                return "success"
+            except HTTPException as exc:
+                return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            pool.submit(confirm, "new-password-111"),
+            pool.submit(confirm, "new-password-222"),
+        ]
+        outcomes = [future.result(timeout=10) for future in results]
+    assert outcomes.count("success") == 1
+    assert outcomes.count(400) == 1
+    with sessions() as session:
+        stored_hash = session.scalar(select(User.password_hash).where(User.id == user_id))
+        assert sum(verify_password(password, stored_hash) for password in ("new-password-111", "new-password-222")) == 1
+    Base.metadata.drop_all(engine)
+    engine.dispose()
 
 
 def test_consent_rule_does_not_save_survey(client):
@@ -301,7 +482,7 @@ def test_prediction_lineage_is_hidden_from_student_and_counselor_after_withdrawa
     with client.session_factory() as session:
         counselor = User(email="lineage-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor", role="counselor")
         session.add(counselor); session.commit(); session.refresh(counselor)
-        counselor_headers = auth(create_access_token(str(counselor.id), counselor.role))
+        counselor_headers = auth(access_for(session, counselor))
     choices = {"wellbeing_assessments": True, "device_usage": False, "journal_lifestyle": True, "cloud_companion": False}
     assert client.put("/api/consent", headers=student_headers, json={"purposes": choices}).status_code == 200
     monkeypatch.setattr(main_module, "run_ml", lambda inputs: {
@@ -525,10 +706,17 @@ def test_delete_my_data_removes_all_student_owned_records_and_blocks_sync(client
             WellbeingGoal, StudyTask, PlannerPreference, DistractionLog, DeviceUsageSummary,
         ):
             assert session.query(model).filter_by(user_id=user.id).count() == 0
-    assert client.get("/api/me/privacy", headers=headers).json()["consent_active"] is False
+    # Deleting personal data revokes every refresh family; the pre-deletion
+    # access token must stop working immediately. A fresh login does not
+    # restore the deleted consent record.
+    assert client.get("/api/me/privacy", headers=headers).status_code == 401
+    relogin = client.post("/api/auth/login", json={"email": "student@example.com", "password": "password123"})
+    assert relogin.status_code == 200
+    fresh_headers = auth(relogin.json()["access_token"])
+    assert client.get("/api/me/privacy", headers=fresh_headers).json()["consent_active"] is False
     assert client.post("/api/me/device-usage", json={
         "captured_at": "2026-11-03T10:00:00Z", "total_minutes": 1, "social_minutes": 0, "app_breakdown": {},
-    }, headers=headers).status_code == 403
+    }, headers=fresh_headers).status_code == 403
 
 
 def test_password_reset_handles_unknown_account_and_invalid_token(client):
@@ -569,7 +757,7 @@ def test_password_reset_emails_token_changes_password_and_revokes_refresh_tokens
         "send_password_reset_email",
         lambda recipient, token: delivered.update(recipient=recipient, token=token),
     )
-    client.post("/api/auth/register", json={
+    registration = client.post("/api/auth/register", json={
         "email": "reset@example.com", "password": "password123", "full_name": "Reset User",
     })
     mobile_login = client.post("/api/auth/mobile/login", json={
@@ -586,6 +774,11 @@ def test_password_reset_emails_token_changes_password_and_revokes_refresh_tokens
     })
     assert reset.status_code == 200
     assert client.post("/api/auth/mobile/refresh", json={"refresh_token": old_refresh}).status_code == 401
+    assert client.get("/api/me/privacy", headers=auth(registration.json()["access_token"])).status_code == 401
+    reused = client.post("/api/auth/password-reset/confirm", json={
+        "token": delivered["token"], "new_password": "another-password-789",
+    })
+    assert reused.status_code == 400
     assert client.post("/api/auth/mobile/login", json={
         "email": "reset@example.com", "password": "new-password-456",
     }).status_code == 200
@@ -609,7 +802,7 @@ def test_student_data_routes_reject_counselor(client):
         session.add(counselor)
         session.commit()
         session.refresh(counselor)
-        token = create_access_token(str(counselor.id), counselor.role)
+        token = access_for(session, counselor)
 
     headers = auth(token)
     assert client.put("/api/consent", headers=headers, json={"purposes": {}}).status_code == 403
@@ -639,7 +832,39 @@ def test_registered_password_is_hashed(client):
     with client.session_factory() as session:
         user = session.query(User).filter_by(email="student@example.com").one()
         assert user.password_hash != "password123"
-        assert user.password_hash.startswith("$2")
+        assert user.password_hash.startswith("$bcrypt-sha256$")
+        assert verify_password("password123", user.password_hash)
+
+
+def test_legacy_bcrypt_password_is_upgraded_after_successful_login(client):
+    from passlib.context import CryptContext
+
+    legacy_hash = CryptContext(schemes=["bcrypt"]).hash("LegacyPassword123")
+    with client.session_factory() as session:
+        session.add(User(
+            email="legacy-hash@example.com",
+            password_hash=legacy_hash,
+            full_name="Legacy Hash",
+        ))
+        session.commit()
+    response = client.post("/api/auth/login", json={
+        "email": "legacy-hash@example.com", "password": "LegacyPassword123",
+    })
+    assert response.status_code == 200
+    with client.session_factory() as session:
+        upgraded_hash = session.scalar(select(User.password_hash).where(User.email == "legacy-hash@example.com"))
+    assert upgraded_hash.startswith("$bcrypt-sha256$")
+    assert verify_password("LegacyPassword123", upgraded_hash)
+
+
+def test_password_longer_than_bcrypt_72_byte_limit_is_supported(client):
+    password = "N7!" + ("secure-long-password-" * 5)
+    response = client.post("/api/auth/register", json={
+        "email": "long-password@example.com", "password": password, "full_name": "Long Password",
+    })
+    assert response.status_code == 201
+    login = client.post("/api/auth/login", json={"email": "long-password@example.com", "password": password})
+    assert login.status_code == 200
 
 
 def test_guardian_settings_focus_report_and_journal_are_consent_and_owner_scoped(client):
@@ -767,7 +992,7 @@ def test_individual_record_view_is_audited(client):
         counselor = User(email="counselor@example.com", full_name="Counselor", role="counselor", password_hash=hash_password("password123"))
         session.add(counselor)
         session.commit()
-        counselor_token = create_access_token(str(counselor.id), counselor.role)
+        counselor_token = access_for(session, counselor)
         student = session.query(User).filter_by(email="student@example.com").one()
         student_id = student.id
         grants = main_module.consent_events_by_purpose(session, student_id)
@@ -816,7 +1041,7 @@ def test_admin_risk_aggregates_exclude_withdrawn_students(client):
         admin = User(email="admin@example.com", full_name="Admin", role="admin", password_hash=hash_password("password123"))
         session.add(admin)
         session.commit()
-        admin_headers = auth(create_access_token(str(admin.id), admin.role))
+        admin_headers = auth(access_for(session, admin))
 
     assert client.get("/api/admin/stats", headers=admin_headers).json()["stress_risk_counts"] == {"Moderate": 1}
     assert client.delete("/api/consent", headers=student_headers).status_code == 200
@@ -829,7 +1054,12 @@ def test_delete_my_data_removes_consent_and_records(client):
     grant_all(client, headers)
     client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}, headers=headers)
     client.delete("/api/me/data", headers=headers)
-    assert client.get("/api/me/summary", headers=headers).status_code == 403
+    # Account data deletion revokes the active access-token family as well as
+    # removing consent and personal records.
+    assert client.get("/api/me/summary", headers=headers).status_code == 401
+    relogin = client.post("/api/auth/login", json={"email": "student@example.com", "password": "password123"})
+    assert relogin.status_code == 200
+    assert client.get("/api/me/summary", headers=auth(relogin.json()["access_token"])).status_code == 403
 
 
 def test_refresh_and_logout_revoke_cookie(client):

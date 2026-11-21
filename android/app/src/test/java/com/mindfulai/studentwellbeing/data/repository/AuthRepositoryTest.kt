@@ -3,6 +3,7 @@ package com.mindfulai.studentwellbeing.data.repository
 import com.mindfulai.studentwellbeing.core.common.DispatcherProvider
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.core.datastore.TokenDataStore
+import com.mindfulai.studentwellbeing.core.network.TokenRefreshCoordinator
 import com.mindfulai.studentwellbeing.domain.model.SessionRestoreResult
 import com.mindfulai.studentwellbeing.data.remote.MindfulAiApi
 import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
@@ -12,13 +13,15 @@ import com.mindfulai.studentwellbeing.data.remote.dto.MobileRefreshRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileLogoutRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
-import com.mindfulai.studentwellbeing.data.remote.dto.RegisterResponseDto
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -53,7 +56,7 @@ class AuthRepositoryTest {
         coEvery { tokenDataStore.userEmailFlow } returns flowOf(null)
         coEvery { tokenDataStore.userRoleFlow } returns flowOf(null)
 
-        repository = AuthRepositoryImpl(api, tokenDataStore, testDispatchers)
+        repository = AuthRepositoryImpl(api, tokenDataStore, testDispatchers, TokenRefreshCoordinator())
     }
 
     @Test
@@ -101,19 +104,13 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun register_success_withAutoLogin_returnsRegistrationResult() = runTest(testDispatcher) {
-        val registerDto = RegisterResponseDto(
-            accessToken = "reg_access_token",
-            tokenType = "bearer",
-            role = "student"
-        )
-        val loginDto = MobileTokenResponseDto(
-            accessToken = "mobile_access_token",
-            refreshToken = "mobile_refresh_token",
+    fun register_savesTokensFromNativeRegistrationResponse() = runTest(testDispatcher) {
+        val registerDto = MobileTokenResponseDto(
+            accessToken = "native_access_token",
+            refreshToken = "native_refresh_token",
             role = "student"
         )
         coEvery { api.register(RegisterRequestDto("student@mindfulai.edu", "password123", "Alex Morgan")) } returns registerDto
-        coEvery { api.login(LoginRequestDto("student@mindfulai.edu", "password123")) } returns loginDto
 
         val result = repository.register("student@mindfulai.edu", "password123", "Alex Morgan")
 
@@ -121,30 +118,30 @@ class AuthRepositoryTest {
         val regResult = (result as Resource.Success).data
         assertEquals("student@mindfulai.edu", regResult.email)
         assertTrue(regResult.autoLoginSucceeded)
-        assertEquals("mobile_access_token", regResult.tokens?.accessToken)
+        assertEquals("native_access_token", regResult.tokens?.accessToken)
+        coVerify(exactly = 1) {
+            tokenDataStore.saveTokens(
+                accessToken = "native_access_token",
+                refreshToken = "native_refresh_token",
+                role = "student",
+                email = "student@mindfulai.edu"
+            )
+        }
     }
 
     @Test
-    fun register_success_withFailedAutoLogin_preservesAccountCreation() = runTest(testDispatcher) {
-        val registerDto = RegisterResponseDto(
-            accessToken = "reg_access_token",
-            tokenType = "bearer",
-            role = "student"
-        )
-        coEvery { api.register(RegisterRequestDto("student@mindfulai.edu", "password123", "Alex Morgan")) } returns registerDto
-        coEvery { api.login(LoginRequestDto("student@mindfulai.edu", "password123")) } throws RuntimeException("Network timeout on auto-login")
+    fun register_failure_doesNotCreateLocalSession() = runTest(testDispatcher) {
+        coEvery { api.register(any()) } throws RuntimeException("Network timeout")
 
         val result = repository.register("student@mindfulai.edu", "password123", "Alex Morgan")
 
-        assertTrue(result is Resource.Success)
-        val regResult = (result as Resource.Success).data
-        assertEquals("student@mindfulai.edu", regResult.email)
-        org.junit.Assert.assertFalse(regResult.autoLoginSucceeded)
+        assertTrue(result is Resource.Error)
+        coVerify(exactly = 0) { tokenDataStore.saveTokens(any(), any(), any(), any()) }
     }
 
     @Test
     fun register_failure_returnsErrorResource() = runTest(testDispatcher) {
-        val errorResponse = Response.error<RegisterResponseDto>(
+        val errorResponse = Response.error<MobileTokenResponseDto>(
             409,
             """{"detail": "Email is already registered."}""".toResponseBody("application/json".toMediaTypeOrNull())
         )
@@ -216,6 +213,32 @@ class AuthRepositoryTest {
 
         assertEquals(SessionRestoreResult.SignedOut, repository.restoreSession())
         coVerify(exactly = 1) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun simultaneousRefreshCallsUseSuccessiveRotatedTokens() = runTest(testDispatcher) {
+        val refreshState = MutableStateFlow("refresh-one")
+        coEvery { tokenDataStore.refreshTokenFlow } returns refreshState
+        coEvery { tokenDataStore.userEmailFlow } returns flowOf("student@mindfulai.edu")
+        coEvery { tokenDataStore.saveTokens(any(), any(), any(), any()) } coAnswers {
+            refreshState.value = args[1] as String
+        }
+        coEvery { api.refresh(any()) } coAnswers {
+            when ((args[0] as MobileRefreshRequestDto).refreshToken) {
+                "refresh-one" -> MobileTokenResponseDto("access-two", "refresh-two", role = "student")
+                "refresh-two" -> MobileTokenResponseDto("access-three", "refresh-three", role = "student")
+                else -> error("Unexpected refresh token in test")
+            }
+        }
+
+        val results = coroutineScope {
+            listOf(async { repository.refreshToken() }, async { repository.refreshToken() }).map { it.await() }
+        }
+
+        assertTrue(results.all { it is Resource.Success })
+        coVerify(exactly = 1) { api.refresh(MobileRefreshRequestDto("refresh-one")) }
+        coVerify(exactly = 1) { api.refresh(MobileRefreshRequestDto("refresh-two")) }
+        assertEquals("refresh-three", refreshState.value)
     }
 
     @Test

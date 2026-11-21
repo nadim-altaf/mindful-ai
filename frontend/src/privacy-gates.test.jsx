@@ -6,9 +6,12 @@ import { AuthProvider } from "./AuthContext";
 vi.mock("./api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
   friendlyError: (error) => String(error),
+  setAccessToken: vi.fn(),
+  clearAccessToken: vi.fn(),
+  refreshWebSession: vi.fn(),
 }));
 
-import { api } from "./api";
+import { api, refreshWebSession } from "./api";
 import { GuardianDashboard } from "./GuardianDashboard";
 import { Planner } from "./Planner";
 
@@ -20,6 +23,7 @@ const denied = { purposes: {
 describe("web purpose gates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    refreshWebSession.mockResolvedValue({ role: "student", email: "student@example.com", access_token: "restored-token" });
     sessionStorage.setItem("mindful_user", JSON.stringify({ role: "student", email: "student@example.com" }));
     sessionStorage.setItem("mindful_token", "test-token");
     api.get.mockImplementation((path) => {

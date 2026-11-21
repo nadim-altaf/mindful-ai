@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -51,7 +52,15 @@ from .schemas import (
     DeviceUsageSummaryRequest,
     AssistantRequest,
 )
-from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
+from .security import (
+    create_access_token,
+    hash_opaque_token,
+    hash_password,
+    new_opaque_token,
+    password_hash_needs_upgrade,
+    verify_password,
+    verify_unknown_user_password,
+)
 from .model import predict as legacy_predict
 from ml.intelligence import analyze_wellbeing
 from slowapi import Limiter
@@ -158,6 +167,17 @@ def lock_consent_owner(db: Session, user_id: int) -> None:
             db.rollback()
             db.execute(text("BEGIN IMMEDIATE"))
             db.info["consent_write_lock"] = True
+        return
+    db.execute(update(User).where(User.id == user_id).values(id=User.id))
+
+
+def lock_auth_user(db: Session, user_id: int) -> None:
+    """Serialize login, refresh, logout, and password reset for one account."""
+    if db.bind is not None and db.bind.dialect.name == "sqlite":
+        # Acquire SQLite's writer lock before re-reading auth state. This avoids
+        # deferred read/write races and remains compatible with local SQLite.
+        db.rollback()
+        db.execute(text("BEGIN IMMEDIATE"))
         return
     db.execute(update(User).where(User.id == user_id).values(id=User.id))
 
@@ -290,64 +310,124 @@ def legacy_prediction(
     }
 
 
+def set_refresh_cookie(response: Response, refresh: str) -> None:
+    response.set_cookie(
+        "mindful_refresh",
+        refresh,
+        httponly=True,
+        secure=settings.environment.lower() == "production",
+        samesite="lax",
+        max_age=settings.refresh_token_days * 86400,
+    )
+
+
+def clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        "mindful_refresh",
+        httponly=True,
+        secure=settings.environment.lower() == "production",
+        samesite="lax",
+    )
+
+
 def issue_tokens(db: Session, user: User, response: Response) -> TokenResponse:
     refresh = new_opaque_token()
-    db.add(RefreshToken(user_id=user.id, token_hash=hash_opaque_token(refresh), expires_at=datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=settings.refresh_token_days)))
+    family_id = new_opaque_token()
+    db.add(RefreshToken(
+        user_id=user.id,
+        token_hash=hash_opaque_token(refresh),
+        family_id=family_id,
+        expires_at=utc_now().replace(microsecond=0) + timedelta(days=settings.refresh_token_days),
+    ))
     db.commit()
-    response.set_cookie("mindful_refresh", refresh, httponly=True, secure=settings.database_url.startswith("postgresql"), samesite="lax", max_age=settings.refresh_token_days * 86400)
-    return TokenResponse(access_token=create_access_token(str(user.id), user.role), role=user.role)
+    set_refresh_cookie(response, refresh)
+    return TokenResponse(access_token=create_access_token(str(user.id), user.role, family_id), role=user.role)
 
 
 def issue_mobile_tokens(db: Session, user: User) -> MobileTokenResponse:
     refresh = new_opaque_token()
+    family_id = new_opaque_token()
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=hash_opaque_token(refresh),
+            family_id=family_id,
             expires_at=datetime.now(timezone.utc).replace(microsecond=0)
             + timedelta(days=settings.refresh_token_days),
         )
     )
     db.commit()
     return MobileTokenResponse(
-        access_token=create_access_token(str(user.id), user.role),
+        access_token=create_access_token(str(user.id), user.role, family_id),
         role=user.role,
         refresh_token=refresh,
+        email=user.email,
     )
 
 
 def authenticate_user(db: Session, email: str, password: str) -> User:
     """Authenticate credentials for both JSON and OAuth2 form login flows."""
     user = db.scalar(select(User).where(User.email == email.lower()))
-    now = utc_now()
-    if user is not None and user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
-        raise HTTPException(status_code=429, detail="Account temporarily locked. Try again later.")
-    if user is None or not verify_password(password, user.password_hash):
-        if user is not None:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= settings.login_max_failures:
-                user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
-                user.failed_login_attempts = 0
-            db.commit()
+    if user is None:
+        verify_unknown_user_password(password)
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
+
+    lock_auth_user(db, user.id)
+    user = db.scalar(select(User).where(User.id == user.id))
+    now = utc_now()
+    if user is None or not user.is_active:
+        verify_unknown_user_password(password)
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
+        verify_unknown_user_password(password)
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if not verify_password(password, user.password_hash):
+        user.failed_login_attempts += 1
+        if user.failed_login_attempts >= settings.login_max_failures:
+            user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
+            user.failed_login_attempts = 0
+        db.commit()
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if password_hash_needs_upgrade(user.password_hash):
+        user.password_hash = hash_password(password)
     user.failed_login_attempts = 0
     user.locked_until = None
-    db.commit()
+    # Leave the auth row lock open until token issuance commits. A password
+    # reset racing login then either runs first (old password fails) or after
+    # issuance (and revokes the just-created session).
+    return user
+
+
+def create_student_account(db: Session, payload: RegisterRequest) -> User:
+    if db.scalar(select(User.id).where(User.email == payload.email.lower())):
+        raise HTTPException(status_code=409, detail="Email is already registered.")
+    user = User(
+        email=payload.email.lower(),
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name,
+        role="student",
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email is already registered.") from exc
+    db.refresh(user)
     return user
 
 
 @app.post("/api/auth/register", response_model=TokenResponse, status_code=201)
 @limiter.limit("10/minute")
 def register(request: Request, payload: Annotated[RegisterRequest, Body()], response: Response, db: Session = Depends(get_db)) -> TokenResponse:
-    if db.scalar(select(User).where(User.email == payload.email.lower())):
-        raise HTTPException(status_code=409, detail="Email is already registered.")
-    # Public registration cannot self-assign privileged roles.
-    role = payload.role if payload.role == "student" else "student"
-    user = User(email=payload.email.lower(), password_hash=hash_password(payload.password), full_name=payload.full_name, role=role)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return issue_tokens(db, user, response)
+    return issue_tokens(db, create_student_account(db, payload), response)
+
+
+@app.post("/api/auth/mobile/register", response_model=MobileTokenResponse, status_code=201)
+@limiter.limit("10/minute")
+def mobile_register(request: Request, payload: Annotated[RegisterRequest, Body()], db: Session = Depends(get_db)) -> MobileTokenResponse:
+    """Create a native account without issuing an inaccessible browser cookie session."""
+    return issue_mobile_tokens(db, create_student_account(db, payload))
 
 
 @app.post("/api/auth/login", response_model=TokenResponse)
@@ -378,6 +458,8 @@ def oauth2_token(
     Swagger sends the email in the OAuth2 ``username`` field. The JSON login
     endpoint remains available for the frontend and API clients.
     """
+    if len(form_data.password) > 128:
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
     user = authenticate_user(db, form_data.username, form_data.password)
     return issue_tokens(db, user, response)
 
@@ -387,65 +469,91 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     raw = request.cookies.get("mindful_refresh")
     if not raw:
         raise HTTPException(status_code=401, detail="Refresh token is required.")
-    token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw), RefreshToken.revoked_at.is_(None)))
-    if token is None or is_expired(token.expires_at):
-        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
-    token.revoked_at = datetime.now(timezone.utc)
-    user = db.get(User, token.user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="User is inactive or missing.")
-    issued = issue_tokens(db, user, response)
-    return RefreshResponse(access_token=issued.access_token, role=issued.role)
-
-
-def rotate_refresh_token(raw: str, db: Session) -> tuple[User, str]:
-    token = db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_opaque_token(raw),
-            RefreshToken.revoked_at.is_(None),
-        )
+    user, replacement, family_id = rotate_refresh_token(raw, db)
+    set_refresh_cookie(response, replacement)
+    return RefreshResponse(
+        access_token=create_access_token(str(user.id), user.role, family_id),
+        role=user.role,
+        email=user.email,
     )
-    if token is None or is_expired(token.expires_at):
+
+
+def rotate_refresh_token(raw: str, db: Session) -> tuple[User, str, str]:
+    candidate = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw)))
+    if candidate is None:
         raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
-    token.revoked_at = datetime.now(timezone.utc)
-    user = db.get(User, token.user_id)
+    token_id = candidate.id
+    user_id = candidate.user_id
+    lock_auth_user(db, user_id)
+    token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+    now = utc_now()
+    if token is None or token.revoked_at is not None or is_expired(token.expires_at):
+        db.rollback()
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
+        db.rollback()
         raise HTTPException(status_code=401, detail="User is inactive or missing.")
+    family_id = token.family_id or new_opaque_token()
+    claimed = db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == token_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now, family_id=family_id)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
     replacement = new_opaque_token()
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=hash_opaque_token(replacement),
+            family_id=family_id,
             expires_at=datetime.now(timezone.utc).replace(microsecond=0)
             + timedelta(days=settings.refresh_token_days),
         )
     )
     db.commit()
-    return user, replacement
+    return user, replacement, family_id
+
+
+def revoke_refresh_session(db: Session, token: RefreshToken) -> None:
+    now = utc_now()
+    query = db.query(RefreshToken).filter(
+        RefreshToken.user_id == token.user_id,
+        RefreshToken.revoked_at.is_(None),
+    )
+    if token.family_id:
+        query = query.filter(RefreshToken.family_id == token.family_id)
+    else:
+        # Legacy tokens have no family; revoke only the presented token.
+        query = query.filter(RefreshToken.id == token.id)
+    query.update({RefreshToken.revoked_at: now}, synchronize_session=False)
+    db.commit()
 
 
 @app.post("/api/auth/mobile/refresh", response_model=MobileTokenResponse)
 def mobile_refresh(payload: MobileRefreshRequest, db: Session = Depends(get_db)) -> MobileTokenResponse:
     """Rotate a refresh token for native clients without browser cookies."""
-    user, refresh_token = rotate_refresh_token(payload.refresh_token, db)
+    user, refresh_token, family_id = rotate_refresh_token(payload.refresh_token, db)
     return MobileTokenResponse(
-        access_token=create_access_token(str(user.id), user.role),
+        access_token=create_access_token(str(user.id), user.role, family_id),
         role=user.role,
         refresh_token=refresh_token,
+        email=user.email,
     )
 
 
 @app.post("/api/auth/mobile/logout", status_code=204, response_model=None)
 def mobile_logout(payload: MobileLogoutRequest, db: Session = Depends(get_db)) -> Response:
-    token = db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_opaque_token(payload.refresh_token),
-            RefreshToken.revoked_at.is_(None),
-        )
-    )
+    token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(payload.refresh_token)))
     if token is not None:
-        token.revoked_at = datetime.now(timezone.utc)
-        db.commit()
+        user_id = token.user_id
+        token_id = token.id
+        lock_auth_user(db, user_id)
+        token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+        if token is not None:
+            revoke_refresh_session(db, token)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -455,9 +563,13 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)) 
     if raw:
         token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw)))
         if token:
-            token.revoked_at = datetime.now(timezone.utc)
-            db.commit()
-    response.delete_cookie("mindful_refresh")
+            user_id = token.user_id
+            token_id = token.id
+            lock_auth_user(db, user_id)
+            token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+            if token:
+                revoke_refresh_session(db, token)
+    clear_refresh_cookie(response)
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
 
@@ -467,7 +579,18 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)) 
 def request_password_reset(request: Request, payload: PasswordResetRequest, db: Session = Depends(get_db)) -> dict[str, str]:
     user = db.scalar(select(User).where(User.email == payload.email.lower()))
     if user:
+        user_id = user.id
+        lock_auth_user(db, user_id)
+        user = db.get(User, user_id)
+    if user:
         raw = new_opaque_token()
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        ).update(
+            {PasswordResetToken.used_at: utc_now()},
+            synchronize_session=False,
+        )
         reset = PasswordResetToken(user_id=user.id, token_hash=hash_opaque_token(raw), expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.password_reset_minutes))
         db.add(reset)
         db.commit()
@@ -482,16 +605,41 @@ def request_password_reset(request: Request, payload: PasswordResetRequest, db: 
 
 @app.post("/api/auth/password-reset/confirm")
 def confirm_password_reset(payload: PasswordResetConfirm, db: Session = Depends(get_db)) -> dict[str, str]:
-    reset = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_opaque_token(payload.token), PasswordResetToken.used_at.is_(None)))
-    if reset is None or is_expired(reset.expires_at):
+    candidate = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_opaque_token(payload.token)))
+    if candidate is None:
         raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
-    user = db.get(User, reset.user_id)
+    reset_id = candidate.id
+    user_id = candidate.user_id
+    lock_auth_user(db, user_id)
+    reset = db.scalar(select(PasswordResetToken).where(PasswordResetToken.id == reset_id).with_for_update())
+    now = utc_now()
+    if reset is None or reset.used_at is not None or is_expired(reset.expires_at):
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
+    claimed = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == reset_id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
     user.password_hash = hash_password(payload.new_password)
-    reset.used_at = datetime.now(timezone.utc)
+    user.failed_login_attempts = 0
+    user.locked_until = None
     db.query(RefreshToken).filter(
         RefreshToken.user_id == user.id,
         RefreshToken.revoked_at.is_(None),
-    ).update({RefreshToken.revoked_at: datetime.now(timezone.utc)}, synchronize_session=False)
+    ).update({RefreshToken.revoked_at: now}, synchronize_session=False)
     db.commit()
     return {"message": "Password updated."}
 

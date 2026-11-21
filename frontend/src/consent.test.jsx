@@ -6,9 +6,12 @@ import { AuthProvider } from "./AuthContext";
 vi.mock("./api", () => ({
   api: { get: vi.fn(), put: vi.fn() },
   friendlyError: (error) => String(error),
+  setAccessToken: vi.fn(),
+  clearAccessToken: vi.fn(),
+  refreshWebSession: vi.fn(),
 }));
 
-import { api } from "./api";
+import { api, refreshWebSession } from "./api";
 import { Consent } from "./pages";
 
 describe("purpose-specific consent settings", () => {
@@ -16,6 +19,7 @@ describe("purpose-specific consent settings", () => {
     sessionStorage.setItem("mindful_user", JSON.stringify({ role: "student", email: "student@example.com" }));
     sessionStorage.setItem("mindful_token", "test-token");
     vi.clearAllMocks();
+    refreshWebSession.mockResolvedValue({ role: "student", email: "student@example.com", access_token: "restored-token" });
   });
 
   it("loads saved purposes before editing and preserves unrelated choices", async () => {

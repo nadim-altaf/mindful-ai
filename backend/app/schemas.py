@@ -19,7 +19,7 @@ class RegisterRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(max_length=128)
 
 
 class LegacyCheckInRequest(BaseModel):
@@ -40,6 +40,7 @@ class RefreshResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     role: Role
+    email: EmailStr
 
 
 class MobileRefreshRequest(BaseModel):
@@ -59,7 +60,7 @@ class PasswordResetRequest(BaseModel):
 
 
 class PasswordResetConfirm(BaseModel):
-    token: str
+    token: str = Field(max_length=256)
     new_password: str = Field(min_length=8, max_length=128)
 
 

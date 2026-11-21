@@ -34,7 +34,7 @@ class TokenAuthenticatorTest {
         tokenDataStore = mockk(relaxed = true)
         refreshApi = mockk()
         refreshApiProvider = Provider { refreshApi }
-        authenticator = TokenAuthenticator(tokenDataStore, refreshApiProvider)
+        authenticator = TokenAuthenticator(tokenDataStore, refreshApiProvider, TokenRefreshCoordinator())
     }
 
     @Test
