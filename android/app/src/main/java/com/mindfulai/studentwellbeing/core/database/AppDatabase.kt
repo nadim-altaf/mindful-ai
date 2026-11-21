@@ -13,7 +13,7 @@ import com.mindfulai.studentwellbeing.data.local.entity.RecommendationEntity
         DeviceUsageEntity::class,
         RecommendationEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

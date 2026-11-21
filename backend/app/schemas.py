@@ -4,6 +4,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from .models import ConsentPurpose
 
 Role = Literal["student", "counselor", "admin"]
 RiskLevel = Literal["Low", "Moderate", "High"]
@@ -64,6 +65,25 @@ class PasswordResetConfirm(BaseModel):
 
 class ConsentResponse(BaseModel):
     consent_given: bool
+
+
+class ConsentPurposeUpdate(BaseModel):
+    granted: bool
+
+
+class ConsentChoicesRequest(BaseModel):
+    purposes: dict[ConsentPurpose, bool]
+
+
+class ConsentPurposeStatus(BaseModel):
+    granted: bool
+    explicitly_set: bool
+    version: str | None = None
+    updated_at: datetime | None = None
+
+
+class ConsentStatusResponse(BaseModel):
+    purposes: dict[ConsentPurpose, ConsentPurposeStatus]
 
 
 class SurveyRequest(BaseModel):

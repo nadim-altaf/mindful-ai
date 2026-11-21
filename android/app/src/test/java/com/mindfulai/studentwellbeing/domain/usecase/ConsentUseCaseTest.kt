@@ -2,6 +2,8 @@ package com.mindfulai.studentwellbeing.domain.usecase
 
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.domain.repository.WellbeingRepository
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
+import com.mindfulai.studentwellbeing.domain.model.PurposeConsentStatus
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -24,22 +26,25 @@ class ConsentUseCaseTest {
     }
 
     @Test
-    fun giveConsent_success_returnsTrue() = runTest {
-        coEvery { wellbeingRepository.giveConsent() } returns Resource.Success(true)
+    fun giveConsent_success_returnsConfirmedPurposeChoices() = runTest {
+        val choices = ConsentPurpose.values().associateWith { it == ConsentPurpose.CLOUD_COMPANION }
+        val statuses = choices.mapValues { PurposeConsentStatus(granted = it.value, explicitlySet = true) }
+        coEvery { wellbeingRepository.updateConsentChoices(choices) } returns Resource.Success(statuses)
 
-        val result = giveConsentUseCase()
+        val result = giveConsentUseCase(choices)
 
         assertTrue(result is Resource.Success)
-        assertEquals(true, (result as Resource.Success).data)
+        assertEquals(statuses, (result as Resource.Success).data)
     }
 
     @Test
-    fun withdrawConsent_success_returnsFalse() = runTest {
-        coEvery { wellbeingRepository.withdrawConsent() } returns Resource.Success(false)
+    fun withdrawConsent_success_returnsPurposeSpecificStatus() = runTest {
+        val statuses = ConsentPurpose.values().associateWith { PurposeConsentStatus() }
+        coEvery { wellbeingRepository.updateConsentPurpose(ConsentPurpose.CLOUD_COMPANION, false) } returns Resource.Success(statuses)
 
-        val result = withdrawConsentUseCase()
+        val result = withdrawConsentUseCase(ConsentPurpose.CLOUD_COMPANION)
 
         assertTrue(result is Resource.Success)
-        assertEquals(false, (result as Resource.Success).data)
+        assertEquals(statuses, (result as Resource.Success).data)
     }
 }

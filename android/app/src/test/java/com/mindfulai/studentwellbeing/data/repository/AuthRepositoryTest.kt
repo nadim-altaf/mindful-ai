@@ -3,10 +3,13 @@ package com.mindfulai.studentwellbeing.data.repository
 import com.mindfulai.studentwellbeing.core.common.DispatcherProvider
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.core.datastore.TokenDataStore
+import com.mindfulai.studentwellbeing.domain.model.SessionRestoreResult
 import com.mindfulai.studentwellbeing.data.remote.MindfulAiApi
 import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MessageResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileTokenResponseDto
+import com.mindfulai.studentwellbeing.data.remote.dto.MobileRefreshRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.MobileLogoutRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterResponseDto
@@ -163,5 +166,79 @@ class AuthRepositoryTest {
 
         assertTrue(result is Resource.Success)
         assertEquals("If the account exists, reset instructions were sent.", (result as Resource.Success).data)
+    }
+
+    @Test
+    fun confirmPasswordReset_usesBackendConfirmationContract() = runTest(testDispatcher) {
+        coEvery { api.confirmPasswordReset(any()) } returns MessageResponseDto("Password updated.")
+        val result = repository.confirmPasswordReset("email-reset-token", "new-password-123")
+        assertTrue(result is Resource.Success)
+        assertEquals("Password updated.", (result as Resource.Success).data)
+        coVerify(exactly = 1) {
+            api.confirmPasswordReset(com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetConfirmDto("email-reset-token", "new-password-123"))
+        }
+    }
+
+    @Test
+    fun logout_clearsLocalSessionEvenWhenBackendNotificationFails() = runTest(testDispatcher) {
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("refresh-for-logout")
+        coEvery { api.logout(MobileLogoutRequestDto("refresh-for-logout")) } throws java.io.IOException("offline")
+        assertTrue(repository.logout() is Resource.Success)
+        coVerify(exactly = 1) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun restoreSession_rotatesTokensWhenStoredSessionExists() = runTest(testDispatcher) {
+        coEvery { tokenDataStore.accessTokenFlow } returns flowOf("old-access")
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("old-refresh")
+        coEvery { api.refresh(MobileRefreshRequestDto("old-refresh")) } returns MobileTokenResponseDto(
+            accessToken = "new-access",
+            refreshToken = "new-refresh",
+            role = "student"
+        )
+
+        assertEquals(SessionRestoreResult.Restored, repository.restoreSession())
+        coVerify(exactly = 1) {
+            tokenDataStore.saveTokens("new-access", "new-refresh", "student", null)
+        }
+        coVerify(exactly = 0) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun restoreSession_clearsTokensWhenRefreshTokenIsRejected() = runTest(testDispatcher) {
+        coEvery { tokenDataStore.accessTokenFlow } returns flowOf("old-access")
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("revoked-refresh")
+        val response = Response.error<MobileTokenResponseDto>(
+            401,
+            """{"detail":"Token is invalid or expired."}""".toResponseBody("application/json".toMediaTypeOrNull())
+        )
+        coEvery { api.refresh(any()) } throws HttpException(response)
+
+        assertEquals(SessionRestoreResult.SignedOut, repository.restoreSession())
+        coVerify(exactly = 1) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun restoreSession_preservesTokensWhenServerIsUnavailable() = runTest(testDispatcher) {
+        coEvery { tokenDataStore.accessTokenFlow } returns flowOf("old-access")
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("valid-refresh")
+        val response = Response.error<MobileTokenResponseDto>(
+            503,
+            """{"detail":"Unavailable"}""".toResponseBody("application/json".toMediaTypeOrNull())
+        )
+        coEvery { api.refresh(any()) } throws HttpException(response)
+
+        assertTrue(repository.restoreSession() is SessionRestoreResult.TemporarilyUnavailable)
+        coVerify(exactly = 0) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun restoreSession_preservesTokensWhenNetworkFails() = runTest(testDispatcher) {
+        coEvery { tokenDataStore.accessTokenFlow } returns flowOf("old-access")
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("valid-refresh")
+        coEvery { api.refresh(any()) } throws java.io.IOException("offline")
+
+        assertTrue(repository.restoreSession() is SessionRestoreResult.TemporarilyUnavailable)
+        coVerify(exactly = 0) { tokenDataStore.clearTokens() }
     }
 }

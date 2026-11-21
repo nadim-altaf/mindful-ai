@@ -1,17 +1,20 @@
 package com.mindfulai.studentwellbeing.presentation.consent
 
 import com.mindfulai.studentwellbeing.core.common.Resource
-import com.mindfulai.studentwellbeing.core.datastore.AppPreferences
+import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
+import com.mindfulai.studentwellbeing.domain.model.ConsentStatuses
 import com.mindfulai.studentwellbeing.domain.model.PrivacyConsent
+import com.mindfulai.studentwellbeing.domain.model.PurposeConsentStatus
 import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.GiveConsentUseCase
-import com.mindfulai.studentwellbeing.domain.usecase.WithdrawConsentUseCase
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -24,78 +27,62 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConsentViewModelTest {
-
-    private val testDispatcher = StandardTestDispatcher()
-    private lateinit var checkConsentUseCase: CheckConsentUseCase
-    private lateinit var giveConsentUseCase: GiveConsentUseCase
-    private lateinit var withdrawConsentUseCase: WithdrawConsentUseCase
-    private lateinit var appPreferences: AppPreferences
+    private val dispatcher = StandardTestDispatcher()
+    private lateinit var check: CheckConsentUseCase
+    private lateinit var give: GiveConsentUseCase
+    private lateinit var access: ConsentAwareCloudAccess
     private lateinit var viewModel: ConsentViewModel
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-        checkConsentUseCase = mockk()
-        giveConsentUseCase = mockk()
-        withdrawConsentUseCase = mockk()
-        appPreferences = mockk(relaxed = true)
+    @Before fun setUp() {
+        Dispatchers.setMain(dispatcher)
+        check = mockk()
+        give = mockk()
+        access = mockk(relaxed = true)
+        val statuses: ConsentStatuses = ConsentPurpose.values().associateWith { PurposeConsentStatus() }
+        coEvery { check() } returns Resource.Success(PrivacyConsent(consentActive = false, purposes = statuses))
+        viewModel = ConsentViewModel(check, give, access)
+    }
 
-        coEvery { checkConsentUseCase() } returns Resource.Success(
-            PrivacyConsent(
-                consentActive = false,
-                consentVersion = "1.0",
-                deviceUsageConnected = false,
-                deviceUsageMessage = "",
-                storedData = emptyList(),
-                controls = emptyList()
-            )
+    @After fun tearDown() = Dispatchers.resetMain()
+
+    @Test fun selectiveChoicesAreSavedOnlyAfterServerConfirms() = runTest(dispatcher) {
+        advanceUntilIdle()
+        val choices = ConsentPurpose.values().associateWith { it == ConsentPurpose.CLOUD_COMPANION }
+        val confirmed = choices.mapValues { PurposeConsentStatus(granted = it.value, explicitlySet = true) }
+        coEvery { give(choices) } returns Resource.Success(confirmed)
+        var continued = false
+        viewModel.setChoice(ConsentPurpose.CLOUD_COMPANION, true)
+        viewModel.continueWithSelectedChoices { continued = true }
+        advanceUntilIdle()
+        assertTrue(continued)
+        assertEquals(choices, viewModel.uiState.value.choices)
+        coVerify(exactly = 1) { access.updateLocalChoices(choices) }
+    }
+
+    @Test fun failedDeclineKeepsAllCloudPurposesDisabledAndShowsFailure() = runTest(dispatcher) {
+        advanceUntilIdle()
+        coEvery { give(any()) } returns Resource.Error("offline")
+        var continued = false
+        viewModel.declineAll { continued = true }
+        advanceUntilIdle()
+        assertFalse(continued)
+        assertTrue(viewModel.uiState.value.errorMessage.orEmpty().contains("server could not record"))
+        coVerify(exactly = 1) { access.revokeAllLocalConsent() }
+    }
+
+    @Test fun serverResponseThatDoesNotMatchChoicesDoesNotContinueOrEnablePurposes() = runTest(dispatcher) {
+        advanceUntilIdle()
+        val selected = ConsentPurpose.values().associateWith { it == ConsentPurpose.CLOUD_COMPANION }
+        val declined = ConsentPurpose.values().associateWith { false }
+        coEvery { give(selected) } returns Resource.Success(
+            declined.mapValues { PurposeConsentStatus(granted = false, explicitlySet = true) }
         )
-
-        viewModel = ConsentViewModel(
-            checkConsentUseCase = checkConsentUseCase,
-            giveConsentUseCase = giveConsentUseCase,
-            withdrawConsentUseCase = withdrawConsentUseCase,
-            appPreferences = appPreferences
-        )
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
-
-    @Test
-    fun loadConsentStatus_updatesUiStateWithActiveStatus() = runTest(testDispatcher) {
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertFalse(state.isConsentActive)
-        assertEquals("1.0", state.consentVersion)
-    }
-
-    @Test
-    fun giveConsent_success_savesLocallyAndInvokesCallback() = runTest(testDispatcher) {
-        coEvery { giveConsentUseCase() } returns Resource.Success(true)
-        var callbackInvoked = false
-
-        viewModel.giveConsent { callbackInvoked = true }
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertTrue(state.isConsentActive)
-        assertTrue(state.isConsentRecorded)
-        assertTrue(callbackInvoked)
-        coVerify(exactly = 1) { appPreferences.setConsentGiven(true) }
-    }
-
-    @Test
-    fun skipConsent_setsLocalFalseAndInvokesCallback() = runTest(testDispatcher) {
-        var callbackInvoked = false
-
-        viewModel.skipConsent { callbackInvoked = true }
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        assertTrue(callbackInvoked)
-        coVerify(exactly = 1) { appPreferences.setConsentGiven(false) }
+        var continued = false
+        viewModel.setChoice(ConsentPurpose.CLOUD_COMPANION, true)
+        viewModel.continueWithSelectedChoices { continued = true }
+        advanceUntilIdle()
+        assertFalse(continued)
+        assertTrue(viewModel.uiState.value.errorMessage.orEmpty().contains("did not confirm"))
+        coVerify(exactly = 1) { access.updateLocalChoices(declined) }
     }
 }

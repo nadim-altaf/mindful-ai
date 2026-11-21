@@ -10,8 +10,8 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.http.Body
-import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.GET
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import okhttp3.MediaType.Companion.toMediaType
 
@@ -33,6 +33,9 @@ interface GuardianApi {
 
     @GET("api/me/privacy")
     suspend fun privacy(): PrivacyResponse
+
+    @GET("api/consent")
+    suspend fun consent(): ConsentStatusResponse
 }
 
 @kotlinx.serialization.Serializable

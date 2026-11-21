@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.domain.usecase.LoginUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.RequestPasswordResetUseCase
+import com.mindfulai.studentwellbeing.domain.usecase.ConfirmPasswordResetUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +17,8 @@ import javax.inject.Inject
 @HiltViewModel
 class LoginViewModel @Inject constructor(
     private val loginUseCase: LoginUseCase,
-    private val requestPasswordResetUseCase: RequestPasswordResetUseCase
+    private val requestPasswordResetUseCase: RequestPasswordResetUseCase,
+    private val confirmPasswordResetUseCase: ConfirmPasswordResetUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LoginUiState())
@@ -41,6 +43,7 @@ class LoginViewModel @Inject constructor(
                             isLoading = false,
                             isSuccess = true,
                             userRole = result.data.role,
+                            requiresConsent = false,
                             errorMessage = null
                         )
                     }
@@ -67,7 +70,8 @@ class LoginViewModel @Inject constructor(
                 isForgotPasswordDialogOpen = true,
                 forgotPasswordEmail = it.email,
                 forgotPasswordMessage = null,
-                forgotPasswordError = null
+                forgotPasswordError = null,
+                resetComplete = false
             )
         }
     }
@@ -84,6 +88,25 @@ class LoginViewModel @Inject constructor(
 
     fun onForgotPasswordEmailChanged(email: String) {
         _uiState.update { it.copy(forgotPasswordEmail = email, forgotPasswordError = null) }
+    }
+
+    fun onResetTokenChanged(token: String) { _uiState.update { it.copy(resetToken = token, forgotPasswordError = null) } }
+    fun onResetPasswordChanged(password: String) { _uiState.update { it.copy(resetPassword = password, forgotPasswordError = null) } }
+
+    fun confirmPasswordReset() {
+        val state = _uiState.value
+        if (state.resetToken.isBlank() || state.resetPassword.length < 8) {
+            _uiState.update { it.copy(forgotPasswordError = "Enter the email token and a password of at least 8 characters.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isForgotPasswordLoading = true, forgotPasswordError = null) }
+            when (val result = confirmPasswordResetUseCase(state.resetToken, state.resetPassword)) {
+                is Resource.Success -> _uiState.update { it.copy(isForgotPasswordLoading = false, forgotPasswordMessage = "Password updated. You can now sign in.", resetToken = "", resetPassword = "", resetComplete = true) }
+                is Resource.Error -> _uiState.update { it.copy(isForgotPasswordLoading = false, forgotPasswordError = result.message) }
+                is Resource.Loading -> _uiState.update { it.copy(isForgotPasswordLoading = true) }
+            }
+        }
     }
 
     fun submitPasswordReset() {

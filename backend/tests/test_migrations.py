@@ -40,6 +40,8 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     engine = create_engine(database_url)
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE consent_events")
+        connection.exec_driver_sql("ALTER TABLE risk_predictions DROP COLUMN consent_event_ids")
         connection.execute(
             User.__table__.insert().values(
                 email="legacy@example.com",
@@ -49,6 +51,11 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
                 is_active=True,
             )
         )
+        connection.exec_driver_sql(
+            "INSERT INTO consents (user_id, is_active, version, given_at) "
+            "SELECT id, 1, 'legacy-2026', CURRENT_TIMESTAMP FROM users "
+            "WHERE email = 'legacy@example.com'"
+        )
 
     run_migrations(database_url)
     run_migrations(database_url)
@@ -56,10 +63,13 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0007_device_usage",)
+        ).fetchone() == ("0009_prediction_lineage",)
         assert connection.execute(
             "SELECT email FROM users"
         ).fetchone() == ("legacy@example.com",)
+        assert connection.execute("SELECT is_active, version FROM consents").fetchone() == (1, "legacy-2026")
+        assert connection.execute("SELECT COUNT(*) FROM consent_events").fetchone() == (0,)
+        assert "consent_event_ids" in {row[1] for row in connection.execute("PRAGMA table_info(risk_predictions)")}
 
 
 def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
@@ -69,10 +79,10 @@ def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0007_device_usage",)
+        ).fetchone() == ("0009_prediction_lineage",)
         assert {
             row[0]
             for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
-        } >= {"users", "consents", "survey_responses", "risk_predictions", "guardian_settings", "focus_sessions", "journal_entries", "wellbeing_goals", "study_tasks", "planner_preferences", "distraction_logs"}
+        } >= {"users", "consents", "consent_events", "survey_responses", "risk_predictions", "guardian_settings", "focus_sessions", "journal_entries", "wellbeing_goals", "study_tasks", "planner_preferences", "distraction_logs"}

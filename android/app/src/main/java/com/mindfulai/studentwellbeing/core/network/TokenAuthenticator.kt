@@ -83,9 +83,12 @@ class TokenAuthenticator @Inject constructor(
                     }
                 }
 
-                // If refresh token is expired or revoked (401 / 400), clear local session
-                AppLogger.w("TokenAuthenticator", "Token refresh rejected (${refreshResponse.code()}), clearing session.")
-                runBlocking { tokenDataStore.clearTokens() }
+                if (refreshResponse.code() == 401) {
+                    AppLogger.w("TokenAuthenticator", "Refresh token was rejected; clearing session.")
+                    runBlocking { tokenDataStore.clearTokens() }
+                } else {
+                    AppLogger.w("TokenAuthenticator", "Refresh temporarily failed (${refreshResponse.code()}); preserving session.")
+                }
                 return null
             } catch (e: Exception) {
                 AppLogger.e("TokenAuthenticator", "Exception during token refresh", e)

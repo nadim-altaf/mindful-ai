@@ -136,6 +136,15 @@ fun CompanionScreen(
                 }
             }
 
+            state.errorMessage?.let { message ->
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.xs)
+                )
+            }
+
             // Quick Prompt Chips
             Row(
                 modifier = Modifier

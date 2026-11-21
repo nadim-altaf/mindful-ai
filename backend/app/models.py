@@ -1,8 +1,9 @@
 """Database models for consented student wellbeing support."""
 
 from datetime import datetime
+from enum import Enum
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base
@@ -31,6 +32,28 @@ class Consent(Base):
     version: Mapped[str] = mapped_column(String(30), default="2026-01", nullable=False)
     given_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ConsentPurpose(str, Enum):
+    WELLBEING_ASSESSMENTS = "wellbeing_assessments"
+    DEVICE_USAGE = "device_usage"
+    JOURNAL_LIFESTYLE = "journal_lifestyle"
+    CLOUD_COMPANION = "cloud_companion"
+
+
+class ConsentEvent(Base):
+    """Append-only consent history for individually selectable data purposes."""
+
+    __tablename__ = "consent_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    is_granted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    version: Mapped[str] = mapped_column(String(30), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (Index("ix_consent_events_user_purpose_id", "user_id", "purpose", "id"),)
 
 
 class SurveyResponse(Base):
@@ -68,6 +91,9 @@ class RiskPrediction(Base):
     depression_risk: Mapped[str] = mapped_column(String(20))
     confidence: Mapped[dict] = mapped_column(JSON)
     top_factors: Mapped[dict] = mapped_column(JSON)
+    # Consent event IDs bind this derived result to the exact grants used to
+    # generate it. Empty legacy values are intentionally not readable.
+    consent_event_ids: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     reviewed_by_counselor: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

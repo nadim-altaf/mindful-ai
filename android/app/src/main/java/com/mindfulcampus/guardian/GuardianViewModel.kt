@@ -8,6 +8,9 @@ import android.os.Process
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
+import com.mindfulai.studentwellbeing.core.datastore.AppPreferences
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -17,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -38,6 +43,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val repository = UsageStatsRepository(context)
     private val api = GuardianApiFactory.create(context)
     private val tokenStore = TokenStore(context)
+    private val appPreferences = AppPreferences(context)
+    private val cloudAccess = ConsentAwareCloudAccess(context, appPreferences)
     private val _state = MutableStateFlow(
         GuardianUiState(
             mode = GuardianPreferences.mode(context),
@@ -89,12 +96,14 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
                 tokenStore.save(response)
-                val privacy = api.privacy()
-                scheduleSync()
+                val deviceUsageGranted = api.consent().purposes[ConsentPurpose.DEVICE_USAGE.wireValue]?.granted == true
+                val locallyConsented = cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
+                if (deviceUsageGranted && locallyConsented) scheduleSync()
+                else cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
                 _state.value = _state.value.copy(
                     isLoggedIn = true,
-                    consentActive = privacy.consent_active,
-                    message = if (privacy.consent_active) {
+                    consentActive = deviceUsageGranted && locallyConsented,
+                    message = if (deviceUsageGranted && locallyConsented) {
                         "Connected. Aggregate sync is enabled by your active consent."
                     } else {
                         "Connected. Give consent in the web platform before syncing usage."
@@ -111,16 +120,17 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     fun logout() {
         val refresh = tokenStore.getRefresh()
         viewModelScope.launch(Dispatchers.IO) {
+            cloudAccess.revokeAllLocalConsent()
             refresh?.let { runCatching { api.logout(RefreshRequest(it)) } }
+            tokenStore.clear()
+            _state.value = _state.value.copy(
+                isLoggedIn = false,
+                consentActive = null,
+                recommendations = emptyList(),
+                message = "Disconnected. Device usage remains on this device."
+            )
         }
-        tokenStore.clear()
-        WorkManager.getInstance(context).cancelUniqueWork(SYNC_WORK_NAME)
-        _state.value = _state.value.copy(
-            isLoggedIn = false,
-            consentActive = null,
-            recommendations = emptyList(),
-            message = "Disconnected. Device usage remains on this device."
-        )
+        WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
     }
 
     fun syncNow() {
@@ -129,10 +139,20 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 _state.value = _state.value.copy(message = "Connect a student account before syncing.")
                 return@launch
             }
+            if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) {
+                _state.value = _state.value.copy(
+                    consentActive = false,
+                    syncing = false,
+                    message = "Sync is paused until informed consent is given in MINDFUL AI."
+                )
+                cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
+                return@launch
+            }
             _state.value = _state.value.copy(syncing = true, message = null)
             try {
-                val privacy = privacyWithRefresh()
-                if (!privacy.consent_active) {
+                val deviceUsageGranted = privacyWithRefresh().purposes[ConsentPurpose.DEVICE_USAGE.wireValue]?.granted == true
+                if (!deviceUsageGranted) {
+                    cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
                     _state.value = _state.value.copy(
                         consentActive = false,
                         syncing = false,
@@ -142,7 +162,9 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 }
                 val snapshot = _state.value.usage ?: repository.today()
                 uploadWithRefresh(snapshot)
-                val recommendations = api.recommendations().recommendations
+                val recommendations = cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
+                    api.recommendations().recommendations
+                }
                 _state.value = _state.value.copy(
                     usage = snapshot,
                     consentActive = true,
@@ -151,12 +173,16 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                     message = "Aggregate usage synced. Raw app details remain on this device."
                 )
             } catch (error: HttpException) {
+                if (error.code() == 403) cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
                 val message = if (error.code() == 403) {
                     "Sync requires active wellbeing consent in the web platform."
                 } else {
                     "Sync failed (${error.code()})."
                 }
                 _state.value = _state.value.copy(syncing = false, message = message)
+            } catch (error: CancellationException) {
+                _state.value = _state.value.copy(syncing = false, message = "Sync was stopped because consent is no longer active.")
+                throw error
             } catch (_: IOException) {
                 _state.value = _state.value.copy(syncing = false, message = "The wellbeing service could not be reached.")
             }
@@ -180,12 +206,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun uploadWithRefresh(snapshot: UsageSnapshot) {
-        try {
-            api.uploadUsage(snapshot.toPayload())
-        } catch (error: HttpException) {
-            if (error.code() != 401) throw error
-            refreshAccessToken()
-            api.uploadUsage(snapshot.toPayload())
+        cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
+            try {
+                api.uploadUsage(snapshot.toPayload())
+            } catch (error: HttpException) {
+                if (error.code() != 401) throw error
+                refreshAccessToken()
+                if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) throw java.util.concurrent.CancellationException("Consent was withdrawn during token refresh.")
+                api.uploadUsage(snapshot.toPayload())
+            }
         }
     }
 
@@ -194,13 +223,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         tokenStore.save(api.refresh(RefreshRequest(refresh)))
     }
 
-    private suspend fun privacyWithRefresh(): PrivacyResponse {
+    private suspend fun privacyWithRefresh(): ConsentStatusResponse {
         return try {
-            api.privacy()
+            api.consent()
         } catch (error: HttpException) {
             if (error.code() != 401) throw error
             refreshAccessToken()
-            api.privacy()
+            api.consent()
         }
     }
 
@@ -213,13 +242,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             )
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            SYNC_WORK_NAME,
+            ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME,
             ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }
 
-    companion object {
-        private const val SYNC_WORK_NAME = "guardian-usage-sync"
-    }
 }

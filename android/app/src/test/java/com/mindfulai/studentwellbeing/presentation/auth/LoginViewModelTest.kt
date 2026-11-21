@@ -5,6 +5,7 @@ import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.domain.model.AuthTokens
 import com.mindfulai.studentwellbeing.domain.usecase.LoginUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.RequestPasswordResetUseCase
+import com.mindfulai.studentwellbeing.domain.usecase.ConfirmPasswordResetUseCase
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ class LoginViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var loginUseCase: LoginUseCase
     private lateinit var requestPasswordResetUseCase: RequestPasswordResetUseCase
+    private lateinit var confirmPasswordResetUseCase: ConfirmPasswordResetUseCase
     private lateinit var viewModel: LoginViewModel
 
     @Before
@@ -34,7 +36,8 @@ class LoginViewModelTest {
         Dispatchers.setMain(testDispatcher)
         loginUseCase = mockk()
         requestPasswordResetUseCase = mockk()
-        viewModel = LoginViewModel(loginUseCase, requestPasswordResetUseCase)
+        confirmPasswordResetUseCase = mockk()
+        viewModel = LoginViewModel(loginUseCase, requestPasswordResetUseCase, confirmPasswordResetUseCase)
     }
 
     @After

@@ -30,6 +30,12 @@ data class PasswordResetRequestDto(
 )
 
 @Serializable
+data class PasswordResetConfirmDto(
+    val token: String,
+    @SerialName("new_password") val newPassword: String
+)
+
+@Serializable
 data class MessageResponseDto(
     val message: String
 )

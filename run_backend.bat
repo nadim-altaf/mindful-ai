@@ -54,10 +54,10 @@ if errorlevel 1 (
 )
 popd
 
-echo Starting FastAPI at http://127.0.0.1:8080
-echo Swagger UI: http://127.0.0.1:8080/docs
+echo Starting FastAPI at http://0.0.0.0:8080
+echo Swagger UI: http://192.168.31.87:8080/docs
 pushd "%ROOT%"
-"%PYTHON%" -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8080
+"%PYTHON%" -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8080
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
 exit /b %EXIT_CODE%

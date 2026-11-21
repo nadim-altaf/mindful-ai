@@ -11,14 +11,16 @@ import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileLogoutRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileRefreshRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetConfirmDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
 import com.mindfulai.studentwellbeing.domain.model.AuthTokens
 import com.mindfulai.studentwellbeing.domain.model.RegistrationResult
-import com.mindfulai.studentwellbeing.domain.model.User
+import com.mindfulai.studentwellbeing.domain.model.SessionRestoreResult
 import com.mindfulai.studentwellbeing.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,10 +46,10 @@ class AuthRepositoryImpl @Inject constructor(
                     email = email.trim()
                 )
                 val tokens = response.toDomain(email = email.trim())
-                AppLogger.i("AuthRepository", "User $email logged in successfully.")
+                AppLogger.i("AuthRepository", "User logged in successfully.")
                 Resource.Success(tokens)
             } catch (e: Exception) {
-                AppLogger.e("AuthRepository", "Login failed for $email", e)
+                AppLogger.e("AuthRepository", "Login failed", e)
                 Resource.Error(ErrorHandler.parseError(e), e)
             }
         }
@@ -105,6 +107,16 @@ class AuthRepositoryImpl @Inject constructor(
             }
         }
 
+    override suspend fun confirmPasswordReset(token: String, newPassword: String): Resource<String> =
+        withContext(dispatchers.io) {
+            try {
+                Resource.Success(api.confirmPasswordReset(PasswordResetConfirmDto(token.trim(), newPassword)).message)
+            } catch (e: Exception) {
+                AppLogger.e("AuthRepository", "Password reset confirmation failed", e)
+                Resource.Error(ErrorHandler.parseError(e), e)
+            }
+        }
+
     override suspend fun refreshToken(): Resource<AuthTokens> =
         withContext(dispatchers.io) {
             try {
@@ -127,6 +139,31 @@ class AuthRepositoryImpl @Inject constructor(
             }
         }
 
+    override suspend fun restoreSession(): SessionRestoreResult =
+        withContext(dispatchers.io) {
+            val accessToken = tokenDataStore.accessTokenFlow.firstOrNull()
+            val refreshToken = tokenDataStore.refreshTokenFlow.firstOrNull()
+            if (accessToken.isNullOrBlank() || refreshToken.isNullOrBlank()) {
+                tokenDataStore.clearTokens()
+                return@withContext SessionRestoreResult.SignedOut
+            }
+
+            when (val result = refreshToken()) {
+                is Resource.Success -> SessionRestoreResult.Restored
+                is Resource.Error -> {
+                    if ((result.cause as? HttpException)?.code() == 401) {
+                        tokenDataStore.clearTokens()
+                        SessionRestoreResult.SignedOut
+                    } else {
+                        SessionRestoreResult.TemporarilyUnavailable(result.message)
+                    }
+                }
+                is Resource.Loading -> SessionRestoreResult.TemporarilyUnavailable(
+                    "Session restoration is still in progress."
+                )
+            }
+        }
+
     override suspend fun logout(): Resource<Unit> =
         withContext(dispatchers.io) {
             try {
@@ -146,13 +183,4 @@ class AuthRepositoryImpl @Inject constructor(
             }
         }
 
-    override suspend fun getCurrentUser(): Resource<User> =
-        withContext(dispatchers.io) {
-            try {
-                val dto = api.getCurrentUser()
-                Resource.Success(dto.toDomain())
-            } catch (e: Exception) {
-                Resource.Error(ErrorHandler.parseError(e), e)
-            }
-        }
 }

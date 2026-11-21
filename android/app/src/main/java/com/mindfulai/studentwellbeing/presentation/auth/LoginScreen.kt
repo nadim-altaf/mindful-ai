@@ -35,14 +35,15 @@ import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 @Composable
 fun LoginScreen(
     onLoginSuccess: () -> Unit,
+    onConsentRequired: () -> Unit = {},
     onNavigateToRegister: () -> Unit = {},
     viewModel: LoginViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
 
-    LaunchedEffect(state.isSuccess) {
+    LaunchedEffect(state.isSuccess, state.requiresConsent) {
         if (state.isSuccess) {
-            onLoginSuccess()
+            if (state.requiresConsent) onConsentRequired() else onLoginSuccess()
         }
     }
 
@@ -185,7 +186,25 @@ fun LoginScreen(
                                 errorMessage = state.forgotPasswordError
                             )
 
-                            if (state.forgotPasswordMessage != null) {
+                            if (state.forgotPasswordMessage != null && !state.resetComplete) {
+                                MindfulTextField(
+                                    value = state.resetToken,
+                                    onValueChange = viewModel::onResetTokenChanged,
+                                    label = "Reset Token",
+                                    placeholder = "Paste the token from your email"
+                                )
+                                MindfulTextField(
+                                    value = state.resetPassword,
+                                    onValueChange = viewModel::onResetPasswordChanged,
+                                    label = "New Password",
+                                    placeholder = "At least 8 characters",
+                                    isPassword = true,
+                                    isError = state.forgotPasswordError != null,
+                                    errorMessage = state.forgotPasswordError
+                                )
+                            }
+
+                            if (state.forgotPasswordMessage != null && !state.resetComplete) {
                                 Text(
                                     text = state.forgotPasswordMessage!!,
                                     style = MaterialTheme.typography.bodySmall,
@@ -196,11 +215,15 @@ fun LoginScreen(
                         }
                     },
                     confirmButton = {
-                        TextButton(
-                            onClick = viewModel::submitPasswordReset,
-                            enabled = !state.isForgotPasswordLoading
-                        ) {
-                            Text(if (state.isForgotPasswordLoading) "Sending..." else "Send Instructions")
+                        Column {
+                            TextButton(onClick = viewModel::submitPasswordReset, enabled = !state.isForgotPasswordLoading) {
+                                Text(if (state.isForgotPasswordLoading) "Sending..." else "Send Instructions")
+                            }
+                            if (state.forgotPasswordMessage != null) {
+                                TextButton(onClick = viewModel::confirmPasswordReset, enabled = !state.isForgotPasswordLoading) {
+                                    Text(if (state.isForgotPasswordLoading) "Updating..." else "Set New Password")
+                                }
+                            }
                         }
                     },
                     dismissButton = {
