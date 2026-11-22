@@ -4,10 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.core.datastore.AppPreferences
+import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
 import com.mindfulai.studentwellbeing.domain.model.PrivacyConsent
+import com.mindfulai.studentwellbeing.domain.model.ConsentChoices
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import com.mindfulai.studentwellbeing.domain.repository.AuthRepository
 import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.LogoutUseCase
+import com.mindfulai.studentwellbeing.domain.usecase.WithdrawConsentUseCase
+import com.mindfulai.studentwellbeing.domain.usecase.UpdateConsentPurposeUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -23,16 +29,24 @@ data class ProfileUiState(
     val role: String? = "student",
     val privacyStatus: PrivacyConsent? = null,
     val isConsentGrantedLocally: Boolean = false,
+    val localChoices: ConsentChoices = ConsentPurpose.values().associateWith { false },
     val isLoading: Boolean = false,
-    val message: String? = null
+    val message: String? = null,
+    val isWithdrawalPending: Boolean = false,
+    val withdrawalError: String? = null,
+    val pendingPurpose: ConsentPurpose? = null,
+    val pendingDesiredState: Boolean? = null
 )
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val checkConsentUseCase: CheckConsentUseCase,
+    private val updateConsentPurposeUseCase: UpdateConsentPurposeUseCase,
     private val logoutUseCase: LogoutUseCase,
-    private val appPreferences: AppPreferences
+    private val withdrawConsentUseCase: WithdrawConsentUseCase,
+    private val appPreferences: AppPreferences,
+    private val cloudAccess: ConsentAwareCloudAccess
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProfileUiState())
@@ -55,8 +69,8 @@ class ProfileViewModel @Inject constructor(
     }
 
     private fun observeConsent() {
-        appPreferences.consentGivenFlow.onEach { given ->
-            _uiState.update { it.copy(isConsentGrantedLocally = given) }
+        appPreferences.consentChoicesFlow.onEach { choices ->
+            _uiState.update { it.copy(localChoices = choices, isConsentGrantedLocally = choices.values.any { it }) }
         }.launchIn(viewModelScope)
     }
 
@@ -73,9 +87,95 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun toggleConsent(enabled: Boolean) {
+        updatePurposeConsent(ConsentPurpose.WELLBEING_ASSESSMENTS, enabled)
+    }
+
+    fun updatePurposeConsent(purpose: ConsentPurpose, granted: Boolean) {
+        updatePurposeConsentInternal(purpose, granted)
+    }
+
+    fun retryPurposeUpdate(purpose: ConsentPurpose) {
+        val desired = _uiState.value.pendingDesiredState ?: return
+        updatePurposeConsentInternal(purpose, desired)
+    }
+
+    private fun updatePurposeConsentInternal(purpose: ConsentPurpose, granted: Boolean) {
+        if (_uiState.value.isWithdrawalPending) return
         viewModelScope.launch {
-            appPreferences.setConsentGiven(enabled)
-            _uiState.update { it.copy(isConsentGrantedLocally = enabled) }
+            _uiState.update { state -> state.copy(
+                isConsentGrantedLocally = if (granted) state.isConsentGrantedLocally else state.localChoices.filterKeys { it != purpose }.values.any { it },
+                localChoices = if (granted) state.localChoices else state.localChoices + (purpose to false),
+                isWithdrawalPending = true,
+                withdrawalError = null,
+                message = null,
+                pendingPurpose = purpose,
+                pendingDesiredState = granted
+            ) }
+            try {
+                if (!granted) cloudAccess.closePurposes(setOf(purpose))
+                val result = if (!granted) {
+                    withdrawConsentUseCase(purpose)
+                } else {
+                    updateConsentPurposeUseCase(purpose, true)
+                }
+                when (result) {
+                    is Resource.Success -> {
+                        val confirmed = result.data[purpose]?.granted == granted
+                        if (confirmed) {
+                            val localChoices = _uiState.value.localChoices + (purpose to granted)
+                            cloudAccess.updateLocalChoices(localChoices)
+                            _uiState.update {
+                                it.copy(
+                                    isWithdrawalPending = false,
+                                    privacyStatus = it.privacyStatus?.copy(
+                                        consentActive = result.data.values.any { status -> status.granted },
+                                        purposes = result.data
+                                    ),
+                                    localChoices = localChoices,
+                                    isConsentGrantedLocally = localChoices.values.any { it },
+                                    message = if (granted) "${purpose.title} consent was recorded by the server." else "${purpose.title} consent withdrawal was confirmed by the server.",
+                                    pendingPurpose = null,
+                                    pendingDesiredState = null
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isWithdrawalPending = false,
+                                    withdrawalError = "The server did not confirm the ${purpose.title} choice. This purpose remains disabled on this device. Retry when online."
+                                )
+                            }
+                        }
+                    }
+                    is Resource.Error -> _uiState.update {
+                        it.copy(
+                            isWithdrawalPending = false,
+                            withdrawalError = "Server could not confirm the ${purpose.title} choice. This purpose remains disabled on this device. Retry when online."
+                        )
+                    }
+                    is Resource.Loading -> _uiState.update {
+                        it.copy(
+                            isWithdrawalPending = false,
+                            withdrawalError = "Server has not confirmed the ${purpose.title} choice. This purpose remains disabled on this device. Retry when ready."
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isWithdrawalPending = false,
+                        withdrawalError = "The ${purpose.title} update was interrupted. This purpose remains disabled on this device. Retry when ready."
+                    )
+                }
+                throw error
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isWithdrawalPending = false,
+                        withdrawalError = "Server could not confirm the ${purpose.title} choice. This purpose remains disabled on this device. Retry when online."
+                    )
+                }
+            }
         }
     }
 

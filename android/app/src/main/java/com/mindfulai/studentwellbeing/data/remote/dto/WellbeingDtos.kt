@@ -20,11 +20,33 @@ data class RecommendationsResponseDto(
 data class PrivacyResponseDto(
     @SerialName("consent_active") val consentActive: Boolean,
     @SerialName("consent_version") val consentVersion: String? = null,
+    val purposes: Map<String, ConsentPurposeStatusDto> = emptyMap(),
     @SerialName("device_usage_connected") val deviceUsageConnected: Boolean = false,
     @SerialName("device_usage_message") val deviceUsageMessage: String = "",
     @SerialName("stored_data") val storedData: List<String> = emptyList(),
     val controls: List<String> = emptyList()
 )
+
+@Serializable
+data class ConsentPurposeStatusDto(
+    val granted: Boolean = false,
+    @SerialName("explicitly_set") val explicitlySet: Boolean = false,
+    val version: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+@Serializable
+data class ConsentStatusDto(
+    val purposes: Map<String, ConsentPurposeStatusDto> = emptyMap()
+)
+
+@Serializable
+data class ConsentChoicesRequestDto(
+    val purposes: Map<String, Boolean>
+)
+
+@Serializable
+data class ConsentPurposeUpdateDto(val granted: Boolean)
 
 @Serializable
 data class AssistantRequestDto(

@@ -5,7 +5,6 @@ import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import com.mindfulai.studentwellbeing.core.datastore.TokenDataStore
 import com.mindfulai.studentwellbeing.presentation.auth.LoginScreen
 import com.mindfulai.studentwellbeing.presentation.auth.RegisterScreen
 import com.mindfulai.studentwellbeing.presentation.consent.ConsentScreen
@@ -15,10 +14,16 @@ import com.mindfulai.studentwellbeing.presentation.main.MainRootScreen
 import com.mindfulai.studentwellbeing.presentation.onboarding.OnboardingScreen
 import com.mindfulai.studentwellbeing.presentation.splash.SplashScreen
 
+private fun NavHostController.navigateToAuthenticatedRoot() {
+    navigate(Screen.MainRoot.route) {
+        popUpTo(graph.id) { inclusive = true }
+        launchSingleTop = true
+    }
+}
+
 @Composable
 fun AppNavHost(
     navController: NavHostController,
-    tokenDataStore: TokenDataStore,
     startDestination: String = Screen.Splash.route,
     modifier: Modifier = Modifier
 ) {
@@ -29,7 +34,6 @@ fun AppNavHost(
     ) {
         composable(Screen.Splash.route) {
             SplashScreen(
-                tokenDataStore = tokenDataStore,
                 onNavigateToMain = {
                     navController.navigate(Screen.MainRoot.route) {
                         popUpTo(Screen.Splash.route) { inclusive = true }
@@ -56,10 +60,13 @@ fun AppNavHost(
 
         composable(Screen.Login.route) {
             LoginScreen(
-                onLoginSuccess = {
-                    navController.navigate(Screen.MainRoot.route) {
+                onConsentRequired = {
+                    navController.navigate(Screen.Consent.route) {
                         popUpTo(Screen.Login.route) { inclusive = true }
                     }
+                },
+                onLoginSuccess = {
+                    navController.navigateToAuthenticatedRoot()
                 },
                 onNavigateToRegister = {
                     navController.navigate(Screen.Register.route)
@@ -85,8 +92,10 @@ fun AppNavHost(
         composable(Screen.Consent.route) {
             ConsentScreen(
                 onConsentComplete = {
-                    navController.navigate(Screen.MainRoot.route) {
-                        popUpTo(Screen.Consent.route) { inclusive = true }
+                    if (navController.previousBackStackEntry?.destination?.route == Screen.MainRoot.route) {
+                        navController.popBackStack()
+                    } else {
+                        navController.navigateToAuthenticatedRoot()
                     }
                 }
             )
@@ -94,6 +103,7 @@ fun AppNavHost(
 
         composable(Screen.MainRoot.route) {
             MainRootScreen(
+                onRequestConsent = { navController.navigate(Screen.Consent.route) },
                 onLogout = {
                     navController.navigate(Screen.Login.route) {
                         popUpTo(Screen.MainRoot.route) { inclusive = true }

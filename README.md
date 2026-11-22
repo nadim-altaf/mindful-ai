@@ -113,6 +113,17 @@ If the virtual environment does not exist, install Python 3.14.3 and create
 `.venv` before running the commands above. Do not use a global Python
 installation for this project.
 
+### Password reset email
+
+Password reset requests use the SMTP settings in the root `.env` file:
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SENDER`,
+and `SMTP_STARTTLS`. Keep the SMTP password only in the untracked local `.env`
+or deployment secret store. When `PASSWORD_RESET_URL` is empty, the email
+contains the one-time reset token for entry in the Android password reset
+dialog; set that variable only when a deployed reset page accepts the same
+`token` query parameter. Requests return a generic response whether or not an
+account exists.
+
 ### Local ML preparation
 
 From the repository root:
@@ -195,7 +206,7 @@ docker compose run --rm -w /app/backend mindful-campus-api alembic upgrade head
 5. Seed only synthetic demo accounts and records. The command prints the generated demo password; set `DEMO_PASSWORD` first if a repeatable local password is required:
 
 ```powershell
-$env:DEMO_PASSWORD="DemoOnly-ChangeMe-2026!"
+$env:DEMO_PASSWORD="your-local-demo-password"
 docker compose run --rm mindful-campus-api python -m backend.scripts.seed_demo
 ```
 

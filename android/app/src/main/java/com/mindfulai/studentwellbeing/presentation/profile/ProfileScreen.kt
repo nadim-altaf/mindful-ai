@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mindfulai.studentwellbeing.BuildConfig
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBadge
 import com.mindfulai.studentwellbeing.presentation.common.MindfulButton
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
@@ -49,9 +50,11 @@ import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 @Composable
 fun ProfileScreen(
     onLogout: () -> Unit,
+    onRequestConsent: () -> Unit,
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val privacyStatus = state.privacyStatus
 
     Scaffold(
         topBar = {
@@ -89,10 +92,15 @@ fun ProfileScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             MindfulBadge(
-                                text = if (state.privacyStatus?.consentActive == true || state.isConsentGrantedLocally) "Active" else "Revoked",
-                                containerColor = if (state.privacyStatus?.consentActive == true || state.isConsentGrantedLocally)
+                                text = when {
+                                    state.isWithdrawalPending -> "Updating"
+                                    privacyStatus == null -> "Status unavailable"
+                                    privacyStatus.purposes.values.any { it.granted } -> "Choices saved"
+                                    else -> "All optional choices off"
+                                },
+                                containerColor = if (privacyStatus?.purposes?.values?.any { it.granted } == true && state.isConsentGrantedLocally)
                                     MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (state.privacyStatus?.consentActive == true || state.isConsentGrantedLocally)
+                                contentColor = if (privacyStatus?.purposes?.values?.any { it.granted } == true && state.isConsentGrantedLocally)
                                     MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -100,35 +108,66 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(Spacing.s))
 
                         Text(
-                            text = "MINDFUL AI operates with strict student-first privacy boundaries. Raw messages, passwords, keystrokes, and browsing contents are never collected.",
+                            text = "Each optional purpose is independent. Companion messages are sent to the backend only when that purpose is active. Local-only account access remains available without optional choices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Spacer(modifier = Modifier.height(Spacing.m))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Consent to Aggregate Wellness Guidance",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Permit cloud service to evaluate aggregate focus minutes and return tailored suggestions.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        if (state.withdrawalError != null) {
+                            Spacer(modifier = Modifier.height(Spacing.xs))
+                            Text(
+                                text = state.withdrawalError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            state.pendingPurpose?.let { purpose ->
+                                MindfulOutlinedButton(
+                                    text = if (state.isWithdrawalPending) "Retrying…" else "Retry ${purpose.title} update",
+                                    onClick = { viewModel.retryPurposeUpdate(purpose) },
+                                    enabled = !state.isWithdrawalPending
                                 )
                             }
-                            Switch(
-                                checked = state.privacyStatus?.consentActive == true || state.isConsentGrantedLocally,
-                                onCheckedChange = viewModel::toggleConsent,
-                                colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary)
+                        } else if (state.message != null) {
+                            Spacer(modifier = Modifier.height(Spacing.xs))
+                            Text(
+                                text = state.message!!,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(Spacing.m))
+
+                        ConsentPurpose.values().forEach { purpose ->
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = Spacing.s)) {
+                                    Text(purpose.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(purpose.explanation, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val serverGranted = privacyStatus?.purposes?.get(purpose)?.granted == true
+                                    val localGranted = state.localChoices[purpose] == true
+                                    Text(
+                                        when {
+                                            privacyStatus == null -> "Status unavailable"
+                                            serverGranted && localGranted -> "Active on server and this device"
+                                            serverGranted -> "Server active; cloud access is disabled on this device"
+                                            else -> "Not granted"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Switch(
+                                    checked = privacyStatus?.purposes?.get(purpose)?.granted == true && state.localChoices[purpose] == true,
+                                    onCheckedChange = { enabled -> viewModel.updatePurposeConsent(purpose, enabled) },
+                                    enabled = !state.isWithdrawalPending,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary)
+                                )
+                            }
                         }
                     }
                 }

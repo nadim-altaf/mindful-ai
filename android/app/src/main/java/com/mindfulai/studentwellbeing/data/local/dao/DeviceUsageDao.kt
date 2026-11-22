@@ -15,6 +15,9 @@ interface DeviceUsageDao {
     @Query("SELECT * FROM device_usage_records WHERE isSynced = 0 ORDER BY capturedAt ASC")
     suspend fun getUnsyncedUsage(): List<DeviceUsageEntity>
 
+    @Query("SELECT * FROM device_usage_records WHERE id = :id LIMIT 1")
+    suspend fun getUsageById(id: Long): DeviceUsageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUsage(usage: DeviceUsageEntity): Long
 

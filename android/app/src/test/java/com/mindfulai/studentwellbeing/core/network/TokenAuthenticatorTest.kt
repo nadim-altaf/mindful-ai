@@ -34,7 +34,7 @@ class TokenAuthenticatorTest {
         tokenDataStore = mockk(relaxed = true)
         refreshApi = mockk()
         refreshApiProvider = Provider { refreshApi }
-        authenticator = TokenAuthenticator(tokenDataStore, refreshApiProvider)
+        authenticator = TokenAuthenticator(tokenDataStore, refreshApiProvider, TokenRefreshCoordinator())
     }
 
     @Test
@@ -112,6 +112,26 @@ class TokenAuthenticatorTest {
 
         assertNull(retryRequest)
         coVerify(exactly = 1) { tokenDataStore.clearTokens() }
+    }
+
+    @Test
+    fun authenticate_whenRefreshServerUnavailable_preservesSession() {
+        coEvery { tokenDataStore.accessTokenFlow } returns flowOf("expired_access_token")
+        coEvery { tokenDataStore.refreshTokenFlow } returns flowOf("valid_refresh_token")
+        val refreshCall = mockk<Call<MobileTokenResponseDto>>()
+        every { refreshCall.execute() } returns retrofit2.Response.error(
+            503,
+            "unavailable".toResponseBody("application/json".toMediaTypeOrNull())
+        )
+        every { refreshApi.refreshSync(any()) } returns refreshCall
+        val request = Request.Builder().url("https://api.mindfulai.edu/api/me/recommendations")
+            .header("Authorization", "Bearer expired_access_token").build()
+        val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(401).message("Unauthorized")
+            .body("{}".toResponseBody("application/json".toMediaTypeOrNull())).build()
+
+        assertNull(authenticator.authenticate(null, response))
+        coVerify(exactly = 0) { tokenDataStore.clearTokens() }
     }
 
     @Test

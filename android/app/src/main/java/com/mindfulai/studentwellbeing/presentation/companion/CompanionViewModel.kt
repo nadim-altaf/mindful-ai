@@ -2,7 +2,10 @@ package com.mindfulai.studentwellbeing.presentation.companion
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
+import com.mindfulai.studentwellbeing.core.consent.ConsentRequiredException
 import com.mindfulai.studentwellbeing.core.network.ErrorHandler
+import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import com.mindfulai.studentwellbeing.data.remote.MindfulAiApi
 import com.mindfulai.studentwellbeing.data.remote.dto.AssistantRequestDto
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 
 data class ChatMessage(
@@ -36,7 +40,8 @@ data class CompanionUiState(
 
 @HiltViewModel
 class CompanionViewModel @Inject constructor(
-    private val api: MindfulAiApi
+    private val api: MindfulAiApi,
+    private val cloudAccess: ConsentAwareCloudAccess
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CompanionUiState())
@@ -62,7 +67,9 @@ class CompanionViewModel @Inject constructor(
 
         viewModelScope.launch {
             try {
-                val responseDto = api.sendAssistantMessage(AssistantRequestDto(message = textToSend))
+                val responseDto = cloudAccess.withConsent(ConsentPurpose.CLOUD_COMPANION) {
+                    api.sendAssistantMessage(AssistantRequestDto(message = textToSend))
+                }
                 val botMessage = ChatMessage(
                     text = responseDto.response,
                     isUser = false,
@@ -75,6 +82,18 @@ class CompanionViewModel @Inject constructor(
                         isLoading = false
                     )
                 }
+            } catch (_: ConsentRequiredException) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Cloud AI Companion requires informed consent. Your message was not sent. Give consent in Profile to use this feature."
+                    )
+                }
+            } catch (error: CancellationException) {
+                _uiState.update {
+                    it.copy(isLoading = false, errorMessage = "The cloud request was stopped because consent is no longer active.")
+                }
+                throw error
             } catch (e: Exception) {
                 val errorMsg = ErrorHandler.parseError(e)
                 _uiState.update {

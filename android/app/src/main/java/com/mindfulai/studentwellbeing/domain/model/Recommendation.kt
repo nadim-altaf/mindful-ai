@@ -10,6 +10,7 @@ data class Recommendation(
 data class PrivacyConsent(
     val consentActive: Boolean,
     val consentVersion: String? = null,
+    val purposes: ConsentStatuses = emptyMap(),
     val deviceUsageConnected: Boolean = false,
     val deviceUsageMessage: String = "",
     val storedData: List<String> = emptyList(),

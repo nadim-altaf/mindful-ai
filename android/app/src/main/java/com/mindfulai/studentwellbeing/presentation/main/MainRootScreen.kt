@@ -20,7 +20,8 @@ import com.mindfulai.studentwellbeing.presentation.profile.ProfileScreen
 
 @Composable
 fun MainRootScreen(
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onRequestConsent: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(BottomNavTab.HOME) }
 
@@ -56,7 +57,8 @@ fun MainRootScreen(
                 }
                 BottomNavTab.PROFILE -> {
                     ProfileScreen(
-                        onLogout = onLogout
+                        onLogout = onLogout,
+                        onRequestConsent = onRequestConsent
                     )
                 }
             }

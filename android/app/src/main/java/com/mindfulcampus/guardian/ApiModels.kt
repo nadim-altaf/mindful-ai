@@ -54,3 +54,9 @@ data class PrivacyResponse(
     val stored_data: List<String> = emptyList(),
     val controls: List<String> = emptyList()
 )
+
+@Serializable
+data class ConsentPurposeResponse(val granted: Boolean = false)
+
+@Serializable
+data class ConsentStatusResponse(val purposes: Map<String, ConsentPurposeResponse> = emptyMap())

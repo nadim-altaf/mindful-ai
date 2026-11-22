@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     consent_version: str = "2026-01"
     refresh_token_days: int = 7
     password_reset_minutes: int = 30
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_sender: str = ""
+    smtp_starttls: bool = True
+    password_reset_url: str = ""
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
     retention_months: int = 0

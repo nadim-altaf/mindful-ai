@@ -1,32 +1,106 @@
-name: CI
+name: Continuous integration
 
 on:
   push:
+    branches:
+      - "**"
   pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
+    name: Backend tests
     runs-on: ubuntu-latest
+    env:
+      ENVIRONMENT: development
+      DATABASE_URL: sqlite:///./mindful_ci.db
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: pip install -r backend/requirements.txt
-      - run: pytest ml/tests backend/tests
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+
+      - name: Run ML and backend tests
+        run: python -m pytest ml/tests backend/tests -q --tb=short
 
   frontend:
+    name: Frontend tests and build
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-        working-directory: frontend
-      - run: npm test -- --run
-        working-directory: frontend
-      - run: npm run build
-        working-directory: frontend
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend tests
+        run: npm test -- --maxWorkers=1 --minWorkers=1
+
+      - name: Build frontend
+        run: npm run build
+
+  android:
+    name: Android unit tests and debug build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify Android SDK packages
+        run: |
+          sdkmanager --list_installed | grep -E 'platform-tools|platforms;android-36|build-tools;36.0.0'
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=1 testDebugUnitTest
+
+      - name: Assemble Android debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=1 assembleDebug

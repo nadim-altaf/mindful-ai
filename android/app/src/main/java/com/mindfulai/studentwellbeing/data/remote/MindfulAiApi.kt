@@ -3,6 +3,9 @@ package com.mindfulai.studentwellbeing.data.remote
 import com.mindfulai.studentwellbeing.data.remote.dto.AssistantRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.AssistantResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.ConsentResponseDto
+import com.mindfulai.studentwellbeing.data.remote.dto.ConsentStatusDto
+import com.mindfulai.studentwellbeing.data.remote.dto.ConsentChoicesRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.ConsentPurposeUpdateDto
 import com.mindfulai.studentwellbeing.data.remote.dto.DeviceUsageSummaryRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MessageResponseDto
@@ -10,16 +13,19 @@ import com.mindfulai.studentwellbeing.data.remote.dto.MobileLogoutRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileRefreshRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileTokenResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.PasswordResetConfirmDto
 import com.mindfulai.studentwellbeing.data.remote.dto.PrivacyResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RecommendationsResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.RegisterRequestDto
-import com.mindfulai.studentwellbeing.data.remote.dto.RegisterResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.UserResponseDto
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.PATCH
+import retrofit2.http.Path
 
 interface MindfulAiApi {
 
@@ -28,10 +34,10 @@ interface MindfulAiApi {
         @Body request: LoginRequestDto
     ): MobileTokenResponseDto
 
-    @POST("api/auth/register")
+    @POST("api/auth/mobile/register")
     suspend fun register(
         @Body request: RegisterRequestDto
-    ): RegisterResponseDto
+    ): MobileTokenResponseDto
 
     @POST("api/auth/mobile/refresh")
     suspend fun refresh(
@@ -48,11 +54,20 @@ interface MindfulAiApi {
         @Body request: PasswordResetRequestDto
     ): MessageResponseDto
 
-    @POST("api/consent")
-    suspend fun giveConsent(): ConsentResponseDto
+    @POST("api/auth/password-reset/confirm")
+    suspend fun confirmPasswordReset(@Body request: PasswordResetConfirmDto): MessageResponseDto
 
-    @DELETE("api/consent")
-    suspend fun withdrawConsent(): ConsentResponseDto
+    @GET("api/consent")
+    suspend fun getConsentStatus(): ConsentStatusDto
+
+    @PUT("api/consent")
+    suspend fun updateConsentChoices(@Body request: ConsentChoicesRequestDto): ConsentStatusDto
+
+    @PATCH("api/consent/{purpose}")
+    suspend fun updateConsentPurpose(@Path("purpose") purpose: String, @Body request: ConsentPurposeUpdateDto): ConsentStatusDto
+
+    @DELETE("api/consent/{purpose}")
+    suspend fun withdrawConsentPurpose(@Path("purpose") purpose: String): ConsentStatusDto
 
     @GET("api/me/privacy")
     suspend fun getPrivacy(): PrivacyResponseDto

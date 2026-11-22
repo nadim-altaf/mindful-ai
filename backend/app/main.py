@@ -2,6 +2,8 @@
 
 import hashlib
 import secrets
+import smtplib
+from email.message import EmailMessage
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
@@ -10,16 +12,21 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Respo
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import get_db
 from .deps import current_user, require_roles
-from .models import Alert, AuditLog, CaseNote, Consent, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
+from .models import Alert, AuditLog, CaseNote, Consent, ConsentEvent, ConsentPurpose, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
 from .schemas import (
     CaseNoteRequest,
     ConsentResponse,
+    ConsentChoicesRequest,
+    ConsentPurposeStatus,
+    ConsentPurposeUpdate,
+    ConsentStatusResponse,
     LegacyCheckInRequest,
     LifestyleRequest,
     LoginRequest,
@@ -45,7 +52,15 @@ from .schemas import (
     DeviceUsageSummaryRequest,
     AssistantRequest,
 )
-from .security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
+from .security import (
+    create_access_token,
+    hash_opaque_token,
+    hash_password,
+    new_opaque_token,
+    password_hash_needs_upgrade,
+    verify_password,
+    verify_unknown_user_password,
+)
 from .model import predict as legacy_predict
 from ml.intelligence import analyze_wellbeing
 from slowapi import Limiter
@@ -102,13 +117,154 @@ def pseudonym(user_id: int) -> str:
     return f"STU-{digest[:12].upper()}"
 
 
-def active_consent(db: Session, user_id: int) -> Consent | None:
-    return db.scalar(select(Consent).where(Consent.user_id == user_id, Consent.is_active.is_(True)))
+def consent_events_by_purpose(db: Session, user_id: int) -> dict[ConsentPurpose, ConsentEvent]:
+    latest: dict[ConsentPurpose, ConsentEvent] = {}
+    events = db.scalars(
+        select(ConsentEvent).where(ConsentEvent.user_id == user_id).order_by(ConsentEvent.id)
+    ).all()
+    for event in events:
+        latest[ConsentPurpose(event.purpose)] = event
+    return latest
 
 
-def require_consent(db: Session, user_id: int) -> None:
-    if active_consent(db, user_id) is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Active consent is required before storing data.")
+def has_consent(db: Session, user_id: int, purpose: ConsentPurpose) -> bool:
+    event = consent_events_by_purpose(db, user_id).get(purpose)
+    return bool(event and event.is_granted)
+
+
+def prediction_is_currently_authorized(db: Session, prediction: RiskPrediction) -> bool:
+    """A prediction is visible only under the exact grants used to derive it.
+
+    Re-consenting creates new event IDs, so old derived data does not silently
+    regain access. Legacy predictions have unknown lineage and stay hidden.
+    """
+    required = {ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE}
+    lock_consent_owner(db, prediction.user_id)
+    captured = prediction.consent_event_ids or {}
+    if not {purpose.value for purpose in required}.issubset(captured):
+        return False
+    latest = consent_events_by_purpose(db, prediction.user_id)
+    return all(
+        (event := latest.get(purpose)) is not None
+        and event.is_granted
+        and str(event.id) == str(captured[purpose.value])
+        for purpose in required
+    )
+
+
+def lock_consent_owner(db: Session, user_id: int) -> None:
+    """Serialize protected work and consent changes on the same owner row.
+
+    The no-op UPDATE obtains a row write lock on PostgreSQL and SQLite's
+    reserved writer lock. Protected operations and withdrawal therefore have
+    a database-defined order without relying on process-local locks.
+    """
+    if db.bind is not None and db.bind.dialect.name == "sqlite":
+        if not db.info.get("consent_write_lock"):
+            # Authentication has already performed reads in the same session.
+            # Restart into IMMEDIATE mode so SQLite acquires its writer lock
+            # before consent is checked, avoiding a deferred read-to-write race.
+            db.rollback()
+            db.execute(text("BEGIN IMMEDIATE"))
+            db.info["consent_write_lock"] = True
+        return
+    db.execute(update(User).where(User.id == user_id).values(id=User.id))
+
+
+def lock_auth_user(db: Session, user_id: int) -> None:
+    """Serialize login, refresh, logout, and password reset for one account."""
+    if db.bind is not None and db.bind.dialect.name == "sqlite":
+        # Acquire SQLite's writer lock before re-reading auth state. This avoids
+        # deferred read/write races and remains compatible with local SQLite.
+        db.rollback()
+        db.execute(text("BEGIN IMMEDIATE"))
+        return
+    db.execute(update(User).where(User.id == user_id).values(id=User.id))
+
+
+def latest_consent_event_ids(purpose: ConsentPurpose):
+    return (
+        select(func.max(ConsentEvent.id).label("event_id"))
+        .where(ConsentEvent.purpose == purpose.value)
+        .group_by(ConsentEvent.user_id)
+        .subquery()
+    )
+
+
+def require_consent(db: Session, user_id: int, *purposes: ConsentPurpose) -> None:
+    lock_consent_owner(db, user_id)
+    if not purposes or any(not has_consent(db, user_id, purpose) for purpose in purposes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The required purpose-specific consent is not active.")
+
+
+def require_any_consent(db: Session, user_id: int, *purposes: ConsentPurpose) -> None:
+    lock_consent_owner(db, user_id)
+    if not purposes or not any(has_consent(db, user_id, purpose) for purpose in purposes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="At least one relevant purpose-specific consent is required.")
+
+
+def consent_status(db: Session, user_id: int) -> ConsentStatusResponse:
+    latest = consent_events_by_purpose(db, user_id)
+    return ConsentStatusResponse(purposes={
+        purpose: ConsentPurposeStatus(
+            granted=bool(latest.get(purpose) and latest[purpose].is_granted),
+            explicitly_set=purpose in latest,
+            version=latest[purpose].version if purpose in latest else None,
+            updated_at=latest[purpose].recorded_at if purpose in latest else None,
+        )
+        for purpose in ConsentPurpose
+    })
+
+
+def update_consent_choices(db: Session, user: User, choices: dict[ConsentPurpose, bool]) -> ConsentStatusResponse:
+    lock_consent_owner(db, user.id)
+    if set(choices) != set(ConsentPurpose):
+        raise HTTPException(status_code=422, detail="A choice is required for each consent purpose.")
+    latest = consent_events_by_purpose(db, user.id)
+    now = utc_now()
+    for purpose, granted in choices.items():
+        previous = latest.get(purpose)
+        if previous and previous.is_granted == granted and previous.version == settings.consent_version:
+            continue
+        db.add(ConsentEvent(
+            user_id=user.id,
+            purpose=purpose.value,
+            is_granted=granted,
+            version=settings.consent_version,
+            recorded_at=now,
+        ))
+    db.commit()
+    return consent_status(db, user.id)
+
+
+def update_single_consent_purpose(
+    db: Session, user: User, purpose: ConsentPurpose, granted: bool
+) -> ConsentStatusResponse:
+    lock_consent_owner(db, user.id)
+    latest = consent_events_by_purpose(db, user.id).get(purpose)
+    if not (latest and latest.is_granted == granted and latest.version == settings.consent_version):
+        db.add(ConsentEvent(
+            user_id=user.id,
+            purpose=purpose.value,
+            is_granted=granted,
+            version=settings.consent_version,
+            recorded_at=utc_now(),
+        ))
+        db.commit()
+    return consent_status(db, user.id)
+
+
+def require_active_student_consent(db: Session, user_id: int) -> None:
+    """Keep counselor access within exact active source purposes for predictions."""
+    lock_consent_owner(db, user_id)
+    student = db.get(User, user_id)
+    if (
+        student is None
+        or student.role != "student"
+        or not has_consent(db, user_id, ConsentPurpose.WELLBEING_ASSESSMENTS)
+        or not has_consent(db, user_id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
 
 
 def audit(db: Session, actor: User, action: str, target_user_id: int | None = None, reason: str | None = None) -> None:
@@ -140,7 +296,7 @@ def legacy_prediction(
     New integrations should use the authenticated survey and prediction
     endpoints, which store the approved survey workflow.
     """
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
     required = ("mood", "stress", "sleep", "connection", "habits")
     result = legacy_predict([getattr(payload, key) for key in required])
     return {
@@ -154,64 +310,124 @@ def legacy_prediction(
     }
 
 
+def set_refresh_cookie(response: Response, refresh: str) -> None:
+    response.set_cookie(
+        "mindful_refresh",
+        refresh,
+        httponly=True,
+        secure=settings.environment.lower() == "production",
+        samesite="lax",
+        max_age=settings.refresh_token_days * 86400,
+    )
+
+
+def clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        "mindful_refresh",
+        httponly=True,
+        secure=settings.environment.lower() == "production",
+        samesite="lax",
+    )
+
+
 def issue_tokens(db: Session, user: User, response: Response) -> TokenResponse:
     refresh = new_opaque_token()
-    db.add(RefreshToken(user_id=user.id, token_hash=hash_opaque_token(refresh), expires_at=datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=settings.refresh_token_days)))
+    family_id = new_opaque_token()
+    db.add(RefreshToken(
+        user_id=user.id,
+        token_hash=hash_opaque_token(refresh),
+        family_id=family_id,
+        expires_at=utc_now().replace(microsecond=0) + timedelta(days=settings.refresh_token_days),
+    ))
     db.commit()
-    response.set_cookie("mindful_refresh", refresh, httponly=True, secure=settings.database_url.startswith("postgresql"), samesite="lax", max_age=settings.refresh_token_days * 86400)
-    return TokenResponse(access_token=create_access_token(str(user.id), user.role), role=user.role)
+    set_refresh_cookie(response, refresh)
+    return TokenResponse(access_token=create_access_token(str(user.id), user.role, family_id), role=user.role)
 
 
 def issue_mobile_tokens(db: Session, user: User) -> MobileTokenResponse:
     refresh = new_opaque_token()
+    family_id = new_opaque_token()
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=hash_opaque_token(refresh),
+            family_id=family_id,
             expires_at=datetime.now(timezone.utc).replace(microsecond=0)
             + timedelta(days=settings.refresh_token_days),
         )
     )
     db.commit()
     return MobileTokenResponse(
-        access_token=create_access_token(str(user.id), user.role),
+        access_token=create_access_token(str(user.id), user.role, family_id),
         role=user.role,
         refresh_token=refresh,
+        email=user.email,
     )
 
 
 def authenticate_user(db: Session, email: str, password: str) -> User:
     """Authenticate credentials for both JSON and OAuth2 form login flows."""
     user = db.scalar(select(User).where(User.email == email.lower()))
-    now = utc_now()
-    if user is not None and user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
-        raise HTTPException(status_code=429, detail="Account temporarily locked. Try again later.")
-    if user is None or not verify_password(password, user.password_hash):
-        if user is not None:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= settings.login_max_failures:
-                user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
-                user.failed_login_attempts = 0
-            db.commit()
+    if user is None:
+        verify_unknown_user_password(password)
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
+
+    lock_auth_user(db, user.id)
+    user = db.scalar(select(User).where(User.id == user.id))
+    now = utc_now()
+    if user is None or not user.is_active:
+        verify_unknown_user_password(password)
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if user.locked_until is not None and user.locked_until.replace(tzinfo=timezone.utc) > now:
+        verify_unknown_user_password(password)
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if not verify_password(password, user.password_hash):
+        user.failed_login_attempts += 1
+        if user.failed_login_attempts >= settings.login_max_failures:
+            user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
+            user.failed_login_attempts = 0
+        db.commit()
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if password_hash_needs_upgrade(user.password_hash):
+        user.password_hash = hash_password(password)
     user.failed_login_attempts = 0
     user.locked_until = None
-    db.commit()
+    # Leave the auth row lock open until token issuance commits. A password
+    # reset racing login then either runs first (old password fails) or after
+    # issuance (and revokes the just-created session).
+    return user
+
+
+def create_student_account(db: Session, payload: RegisterRequest) -> User:
+    if db.scalar(select(User.id).where(User.email == payload.email.lower())):
+        raise HTTPException(status_code=409, detail="Email is already registered.")
+    user = User(
+        email=payload.email.lower(),
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name,
+        role="student",
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email is already registered.") from exc
+    db.refresh(user)
     return user
 
 
 @app.post("/api/auth/register", response_model=TokenResponse, status_code=201)
 @limiter.limit("10/minute")
 def register(request: Request, payload: Annotated[RegisterRequest, Body()], response: Response, db: Session = Depends(get_db)) -> TokenResponse:
-    if db.scalar(select(User).where(User.email == payload.email.lower())):
-        raise HTTPException(status_code=409, detail="Email is already registered.")
-    # Public registration cannot self-assign privileged roles.
-    role = payload.role if payload.role == "student" else "student"
-    user = User(email=payload.email.lower(), password_hash=hash_password(payload.password), full_name=payload.full_name, role=role)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return issue_tokens(db, user, response)
+    return issue_tokens(db, create_student_account(db, payload), response)
+
+
+@app.post("/api/auth/mobile/register", response_model=MobileTokenResponse, status_code=201)
+@limiter.limit("10/minute")
+def mobile_register(request: Request, payload: Annotated[RegisterRequest, Body()], db: Session = Depends(get_db)) -> MobileTokenResponse:
+    """Create a native account without issuing an inaccessible browser cookie session."""
+    return issue_mobile_tokens(db, create_student_account(db, payload))
 
 
 @app.post("/api/auth/login", response_model=TokenResponse)
@@ -242,6 +458,8 @@ def oauth2_token(
     Swagger sends the email in the OAuth2 ``username`` field. The JSON login
     endpoint remains available for the frontend and API clients.
     """
+    if len(form_data.password) > 128:
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
     user = authenticate_user(db, form_data.username, form_data.password)
     return issue_tokens(db, user, response)
 
@@ -251,65 +469,91 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     raw = request.cookies.get("mindful_refresh")
     if not raw:
         raise HTTPException(status_code=401, detail="Refresh token is required.")
-    token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw), RefreshToken.revoked_at.is_(None)))
-    if token is None or is_expired(token.expires_at):
-        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
-    token.revoked_at = datetime.now(timezone.utc)
-    user = db.get(User, token.user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="User is inactive or missing.")
-    issued = issue_tokens(db, user, response)
-    return RefreshResponse(access_token=issued.access_token, role=issued.role)
-
-
-def rotate_refresh_token(raw: str, db: Session) -> tuple[User, str]:
-    token = db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_opaque_token(raw),
-            RefreshToken.revoked_at.is_(None),
-        )
+    user, replacement, family_id = rotate_refresh_token(raw, db)
+    set_refresh_cookie(response, replacement)
+    return RefreshResponse(
+        access_token=create_access_token(str(user.id), user.role, family_id),
+        role=user.role,
+        email=user.email,
     )
-    if token is None or is_expired(token.expires_at):
+
+
+def rotate_refresh_token(raw: str, db: Session) -> tuple[User, str, str]:
+    candidate = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw)))
+    if candidate is None:
         raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
-    token.revoked_at = datetime.now(timezone.utc)
-    user = db.get(User, token.user_id)
+    token_id = candidate.id
+    user_id = candidate.user_id
+    lock_auth_user(db, user_id)
+    token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+    now = utc_now()
+    if token is None or token.revoked_at is not None or is_expired(token.expires_at):
+        db.rollback()
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
+        db.rollback()
         raise HTTPException(status_code=401, detail="User is inactive or missing.")
+    family_id = token.family_id or new_opaque_token()
+    claimed = db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == token_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now, family_id=family_id)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired.")
     replacement = new_opaque_token()
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=hash_opaque_token(replacement),
+            family_id=family_id,
             expires_at=datetime.now(timezone.utc).replace(microsecond=0)
             + timedelta(days=settings.refresh_token_days),
         )
     )
     db.commit()
-    return user, replacement
+    return user, replacement, family_id
+
+
+def revoke_refresh_session(db: Session, token: RefreshToken) -> None:
+    now = utc_now()
+    query = db.query(RefreshToken).filter(
+        RefreshToken.user_id == token.user_id,
+        RefreshToken.revoked_at.is_(None),
+    )
+    if token.family_id:
+        query = query.filter(RefreshToken.family_id == token.family_id)
+    else:
+        # Legacy tokens have no family; revoke only the presented token.
+        query = query.filter(RefreshToken.id == token.id)
+    query.update({RefreshToken.revoked_at: now}, synchronize_session=False)
+    db.commit()
 
 
 @app.post("/api/auth/mobile/refresh", response_model=MobileTokenResponse)
 def mobile_refresh(payload: MobileRefreshRequest, db: Session = Depends(get_db)) -> MobileTokenResponse:
     """Rotate a refresh token for native clients without browser cookies."""
-    user, refresh_token = rotate_refresh_token(payload.refresh_token, db)
+    user, refresh_token, family_id = rotate_refresh_token(payload.refresh_token, db)
     return MobileTokenResponse(
-        access_token=create_access_token(str(user.id), user.role),
+        access_token=create_access_token(str(user.id), user.role, family_id),
         role=user.role,
         refresh_token=refresh_token,
+        email=user.email,
     )
 
 
 @app.post("/api/auth/mobile/logout", status_code=204, response_model=None)
 def mobile_logout(payload: MobileLogoutRequest, db: Session = Depends(get_db)) -> Response:
-    token = db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_opaque_token(payload.refresh_token),
-            RefreshToken.revoked_at.is_(None),
-        )
-    )
+    token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(payload.refresh_token)))
     if token is not None:
-        token.revoked_at = datetime.now(timezone.utc)
-        db.commit()
+        user_id = token.user_id
+        token_id = token.id
+        lock_auth_user(db, user_id)
+        token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+        if token is not None:
+            revoke_refresh_session(db, token)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -319,63 +563,146 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)) 
     if raw:
         token = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_opaque_token(raw)))
         if token:
-            token.revoked_at = datetime.now(timezone.utc)
-            db.commit()
-    response.delete_cookie("mindful_refresh")
+            user_id = token.user_id
+            token_id = token.id
+            lock_auth_user(db, user_id)
+            token = db.scalar(select(RefreshToken).where(RefreshToken.id == token_id).with_for_update())
+            if token:
+                revoke_refresh_session(db, token)
+    clear_refresh_cookie(response)
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
 
 
 @app.post("/api/auth/password-reset/request")
-def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(get_db)) -> dict[str, str]:
+@limiter.limit("5/minute")
+def request_password_reset(request: Request, payload: PasswordResetRequest, db: Session = Depends(get_db)) -> dict[str, str]:
     user = db.scalar(select(User).where(User.email == payload.email.lower()))
     if user:
+        user_id = user.id
+        lock_auth_user(db, user_id)
+        user = db.get(User, user_id)
+    if user:
         raw = new_opaque_token()
-        db.add(PasswordResetToken(user_id=user.id, token_hash=hash_opaque_token(raw), expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.password_reset_minutes)))
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        ).update(
+            {PasswordResetToken.used_at: utc_now()},
+            synchronize_session=False,
+        )
+        reset = PasswordResetToken(user_id=user.id, token_hash=hash_opaque_token(raw), expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.password_reset_minutes))
+        db.add(reset)
         db.commit()
-        logger.info("password_reset_requested", email=user.email)
+        try:
+            send_password_reset_email(user.email, raw)
+        except Exception:
+            reset.used_at = datetime.now(timezone.utc)
+            db.commit()
+            logger.warning("password_reset_delivery_failed")
     return {"message": "If the account exists, reset instructions were sent."}
 
 
 @app.post("/api/auth/password-reset/confirm")
 def confirm_password_reset(payload: PasswordResetConfirm, db: Session = Depends(get_db)) -> dict[str, str]:
-    reset = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_opaque_token(payload.token), PasswordResetToken.used_at.is_(None)))
-    if reset is None or is_expired(reset.expires_at):
+    candidate = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_opaque_token(payload.token)))
+    if candidate is None:
         raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
-    user = db.get(User, reset.user_id)
+    reset_id = candidate.id
+    user_id = candidate.user_id
+    lock_auth_user(db, user_id)
+    reset = db.scalar(select(PasswordResetToken).where(PasswordResetToken.id == reset_id).with_for_update())
+    now = utc_now()
+    if reset is None or reset.used_at is not None or is_expired(reset.expires_at):
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
+    claimed = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == reset_id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
     user.password_hash = hash_password(payload.new_password)
-    reset.used_at = datetime.now(timezone.utc)
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    db.query(RefreshToken).filter(
+        RefreshToken.user_id == user.id,
+        RefreshToken.revoked_at.is_(None),
+    ).update({RefreshToken.revoked_at: now}, synchronize_session=False)
     db.commit()
     return {"message": "Password updated."}
 
 
-@app.post("/api/consent", response_model=ConsentResponse)
-def give_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentResponse:
-    consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
-    if consent is None:
-        consent = Consent(user_id=user.id, is_active=True, version=settings.consent_version)
-        db.add(consent)
-    else:
-        consent.is_active = True
-        consent.version = settings.consent_version
-        consent.withdrawn_at = None
-    db.commit()
-    return ConsentResponse(consent_given=True)
+def send_password_reset_email(recipient: str, raw_token: str) -> None:
+    """Deliver reset token over configured SMTP without logging or returning it."""
+    if not settings.smtp_host or not settings.smtp_sender:
+        raise RuntimeError("Password reset email is not configured.")
+    message = EmailMessage()
+    message["Subject"] = "MINDFUL AI password reset"
+    message["From"] = settings.smtp_sender
+    message["To"] = recipient
+    link = f"{settings.password_reset_url.rstrip('/')}?token={raw_token}" if settings.password_reset_url else raw_token
+    message.set_content(
+        "A password reset was requested for your MINDFUL AI account. "
+        f"Use this one-time token before it expires: {link}\n\n"
+        "If you did not request this, you can ignore this email."
+    )
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+        if settings.smtp_starttls:
+            smtp.starttls()
+        if settings.smtp_username:
+            smtp.login(settings.smtp_username, settings.smtp_password)
+        smtp.send_message(message)
 
 
-@app.delete("/api/consent", response_model=ConsentResponse)
-def withdraw_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentResponse:
-    consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
-    if consent:
-        consent.is_active = False
-        consent.withdrawn_at = datetime.now(timezone.utc)
-        db.commit()
-    return ConsentResponse(consent_given=False)
+@app.get("/api/consent", response_model=ConsentStatusResponse)
+def get_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentStatusResponse:
+    return consent_status(db, user.id)
+
+
+@app.put("/api/consent", response_model=ConsentStatusResponse)
+def set_consent(payload: ConsentChoicesRequest, user: StudentUser, db: Session = Depends(get_db)) -> ConsentStatusResponse:
+    return update_consent_choices(db, user, payload.purposes)
+
+
+@app.patch("/api/consent/{purpose}", response_model=ConsentStatusResponse)
+def update_consent_purpose(
+    purpose: ConsentPurpose,
+    payload: ConsentPurposeUpdate,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> ConsentStatusResponse:
+    return update_single_consent_purpose(db, user, purpose, payload.granted)
+
+
+@app.delete("/api/consent/{purpose}", response_model=ConsentStatusResponse)
+def withdraw_consent_purpose(
+    purpose: ConsentPurpose,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> ConsentStatusResponse:
+    return update_consent_purpose(purpose, ConsentPurposeUpdate(granted=False), user, db)
+
+
+@app.delete("/api/consent", response_model=ConsentStatusResponse)
+def withdraw_all_consent(user: StudentUser, db: Session = Depends(get_db)) -> ConsentStatusResponse:
+    return update_consent_choices(db, user, {purpose: False for purpose in ConsentPurpose})
 
 
 @app.post("/api/surveys")
 def submit_survey(payload: SurveyRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict[str, int]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
     survey = SurveyResponse(user_id=user.id, **payload.model_dump())
     db.add(survey)
     db.commit()
@@ -384,7 +711,7 @@ def submit_survey(payload: SurveyRequest, user: StudentUser, db: Session = Depen
 
 @app.post("/api/lifestyle")
 def submit_lifestyle(payload: LifestyleRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict[str, int]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     lifestyle = LifestyleLog(user_id=user.id, **payload.model_dump())
     db.add(lifestyle)
     db.commit()
@@ -441,7 +768,7 @@ def numeric_change(name: str, current: float, previous: float) -> dict:
 
 @app.post("/api/predictions/run", response_model=PredictionResponse)
 def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
     inputs = latest_inputs(db, user.id)
     result = run_ml(inputs)
     prediction = RiskPrediction(
@@ -451,14 +778,18 @@ def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
         depression_risk=result["depression_risk"]["risk_level"],
         confidence={key: value["confidence"] for key, value in result.items()},
         top_factors={key: value["top_factors"] for key, value in result.items()},
+        consent_event_ids={
+            purpose.value: str(consent_events_by_purpose(db, user.id)[purpose].id)
+            for purpose in (ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+        },
     )
     db.add(prediction)
-    db.commit()
+    db.flush()
     safety = None
     if inputs["phq9_item_9"] > 0 or inputs["phq9_total"] >= 20:
         safety = settings.safety_helpline
         db.add(Alert(prediction_id=prediction.id, user_id=user.id, priority="urgent", reason="Immediate support message rule triggered."))
-        db.commit()
+    db.commit()
     return {
         "stress_risk": result["stress_risk"]["risk_level"],
         "anxiety_risk": result["anxiety_risk"]["risk_level"],
@@ -471,31 +802,15 @@ def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
 
 @app.get("/api/me/summary")
 def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
-    predictions = list(
-        db.scalars(
-            select(RiskPrediction)
-            .where(RiskPrediction.user_id == user.id)
-            .order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())
-            .limit(2)
-        ).all()
-    )
-    surveys = list(
-        db.scalars(
-            select(SurveyResponse)
-            .where(SurveyResponse.user_id == user.id)
-            .order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc())
-            .limit(2)
-        ).all()
-    )
-    lifestyle = list(
-        db.scalars(
-            select(LifestyleLog)
-            .where(LifestyleLog.user_id == user.id)
-            .order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc())
-            .limit(2)
-        ).all()
-    )
+    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    has_assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
+    has_lifestyle = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    prediction_query = select(RiskPrediction).where(RiskPrediction.user_id == user.id) if has_assessments and has_lifestyle else select(RiskPrediction).where(False)
+    survey_query = select(SurveyResponse).where(SurveyResponse.user_id == user.id) if has_assessments else select(SurveyResponse).where(False)
+    lifestyle_query = select(LifestyleLog).where(LifestyleLog.user_id == user.id) if has_lifestyle else select(LifestyleLog).where(False)
+    predictions = [prediction for prediction in db.scalars(prediction_query.order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())).all() if prediction_is_currently_authorized(db, prediction)][:2]
+    surveys = list(db.scalars(survey_query.order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all())
+    lifestyle = list(db.scalars(lifestyle_query.order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc()).limit(2)).all())
     changes: dict = {
         "available": bool(len(surveys) >= 2 and len(lifestyle) >= 2),
         "message": (
@@ -534,11 +849,13 @@ def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
 
 @app.get("/api/me/history", response_model=None)
 def my_history(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
+    lifestyle_allowed = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     return {
-        "predictions": list(db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all()),
-        "surveys": list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc())).all()),
-        "lifestyle": list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc())).all()),
+        "predictions": [prediction for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, prediction)] if assessments and lifestyle_allowed else [],
+        "surveys": list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc())).all()) if assessments else [],
+        "lifestyle": list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc())).all()) if lifestyle_allowed else [],
     }
 
 
@@ -547,8 +864,7 @@ def guardian_settings(db: Session, user_id: int) -> GuardianSettings:
     if settings_row is None:
         settings_row = GuardianSettings(user_id=user_id)
         db.add(settings_row)
-        db.commit()
-        db.refresh(settings_row)
+        db.flush()
     return settings_row
 
 
@@ -569,13 +885,13 @@ def serialize_guardian_settings(row: GuardianSettings) -> dict:
 
 @app.get("/api/me/guardian/settings")
 def get_guardian_settings(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.DEVICE_USAGE)
     return serialize_guardian_settings(guardian_settings(db, user.id))
 
 
 @app.put("/api/me/guardian/settings")
 def update_guardian_settings(payload: GuardianSettingsRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.DEVICE_USAGE)
     row = guardian_settings(db, user.id)
     for key, value in payload.model_dump().items():
         setattr(row, key, value)
@@ -585,10 +901,12 @@ def update_guardian_settings(payload: GuardianSettingsRequest, user: StudentUser
 
 @app.get("/api/me/privacy")
 def privacy_dashboard(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    consent = db.scalar(select(Consent).where(Consent.user_id == user.id))
+    status_snapshot = consent_status(db, user.id)
+    purposes = {purpose.value: value.model_dump(mode="json") for purpose, value in status_snapshot.purposes.items()}
     return {
-        "consent_active": bool(consent and consent.is_active),
-        "consent_version": consent.version if consent else None,
+        "purposes": purposes,
+        "consent_active": any(item["granted"] for item in purposes.values()),
+        "consent_version": settings.consent_version,
         "device_usage_connected": False,
         "device_usage_message": "No Android or device usage permission is connected to this web app.",
         "stored_data": ["wellbeing check-ins", "prediction explanations", "focus sessions", "personal goals", "private journal entries"],
@@ -603,7 +921,7 @@ def save_device_usage(
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
     """Store only an explicitly consented aggregate from the Android companion."""
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.DEVICE_USAGE)
     if payload.social_minutes > payload.total_minutes:
         raise HTTPException(status_code=422, detail="Social usage cannot exceed total usage.")
     if sum(payload.app_breakdown.values()) > payload.total_minutes:
@@ -618,26 +936,30 @@ def save_device_usage(
 @app.get("/api/me/recommendations")
 def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     """Return supportive, non-clinical suggestions from voluntary records."""
-    require_consent(db, user.id)
-    settings_row = guardian_settings(db, user.id)
+    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.DEVICE_USAGE)
+    has_assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
+    has_usage = has_consent(db, user.id, ConsentPurpose.DEVICE_USAGE)
+    settings_row = guardian_settings(db, user.id) if has_usage else None
     prediction = db.scalar(
         select(RiskPrediction)
         .where(RiskPrediction.user_id == user.id)
         .order_by(RiskPrediction.created_at.desc())
-    )
+    ) if has_assessments and has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE) else None
+    if prediction is not None and not prediction_is_currently_authorized(db, prediction):
+        prediction = None
     usage = db.scalar(
         select(DeviceUsageSummary)
         .where(DeviceUsageSummary.user_id == user.id)
         .order_by(DeviceUsageSummary.captured_at.desc())
-    )
+    ) if has_usage else None
     recommendations: list[dict[str, str]] = []
-    if usage and usage.total_minutes > settings_row.screen_goal_minutes:
+    if usage and settings_row and usage.total_minutes > settings_row.screen_goal_minutes:
         recommendations.append({
             "type": "digital_wellbeing",
             "title": "Try a short phone-free block",
             "message": "Your recorded screen time is above your personal goal. A reversible focus block may help protect study or rest time.",
         })
-    if usage and usage.social_minutes > settings_row.social_limit_minutes:
+    if usage and settings_row and usage.social_minutes > settings_row.social_limit_minutes:
         recommendations.append({
             "type": "social_media",
             "title": "Review your social-app limit",
@@ -664,17 +986,20 @@ def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) 
 @app.get("/api/me/intelligence")
 def wellbeing_intelligence(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     """Explain observed wellbeing and digital-behaviour changes from owned data."""
-    require_consent(db, user.id)
-    surveys = list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all())
-    lifestyles = list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc()).limit(2)).all())
-    usage = list(db.scalars(select(DeviceUsageSummary).where(DeviceUsageSummary.user_id == user.id).order_by(DeviceUsageSummary.captured_at.desc(), DeviceUsageSummary.id.desc()).limit(2)).all())
+    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.DEVICE_USAGE, ConsentPurpose.JOURNAL_LIFESTYLE)
+    assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
+    device_usage = has_consent(db, user.id, ConsentPurpose.DEVICE_USAGE)
+    personal_wellbeing = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    surveys = list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all()) if assessments else []
+    lifestyles = list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc()).limit(2)).all()) if personal_wellbeing else []
+    usage = list(db.scalars(select(DeviceUsageSummary).where(DeviceUsageSummary.user_id == user.id).order_by(DeviceUsageSummary.captured_at.desc(), DeviceUsageSummary.id.desc()).limit(2)).all()) if device_usage else []
     now = utc_now()
     current_start = now - timedelta(days=7)
     previous_start = now - timedelta(days=14)
-    current_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= current_start)).all()
-    previous_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= previous_start, FocusSession.started_at < current_start)).all()
-    current_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= current_start)).all()
-    previous_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= previous_start, DistractionLog.occurred_at < current_start)).all()
+    current_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= current_start)).all() if personal_wellbeing else []
+    previous_focus = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= previous_start, FocusSession.started_at < current_start)).all() if personal_wellbeing else []
+    current_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= current_start)).all() if personal_wellbeing else []
+    previous_distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id, DistractionLog.occurred_at >= previous_start, DistractionLog.occurred_at < current_start)).all() if personal_wellbeing else []
     result = analyze_wellbeing(
         current_survey=surveys[0].__dict__ if surveys else None,
         previous_survey=surveys[1].__dict__ if len(surveys) > 1 else None,
@@ -701,7 +1026,7 @@ def wellbeing_assistant(
     This endpoint intentionally uses deterministic rules. It is not a clinical
     service, does not infer a condition, and does not contact anyone.
     """
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.CLOUD_COMPANION)
     message = payload.message.lower()
     urgent_terms = (
         "kill myself",
@@ -734,8 +1059,8 @@ def wellbeing_assistant(
         select(DeviceUsageSummary)
         .where(DeviceUsageSummary.user_id == user.id)
         .order_by(DeviceUsageSummary.captured_at.desc())
-    )
-    settings_row = guardian_settings(db, user.id)
+    ) if has_consent(db, user.id, ConsentPurpose.DEVICE_USAGE) else None
+    settings_row = guardian_settings(db, user.id) if usage else None
     suggestions: list[str] = []
     if usage and usage.social_minutes > settings_row.social_limit_minutes:
         suggestions.append("Try a short phone-free block and review your voluntary social-app limit.")
@@ -798,7 +1123,7 @@ def rolling_window_start(
 
 @app.post("/api/me/guardian/focus-sessions", status_code=201)
 def save_focus_session(payload: FocusSessionRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     if payload.ended_at < payload.started_at:
         raise HTTPException(status_code=422, detail="Focus session end must not be before its start.")
     if payload.task_id is not None and db.scalar(select(StudyTask).where(StudyTask.id == payload.task_id, StudyTask.user_id == user.id)) is None:
@@ -812,7 +1137,7 @@ def save_focus_session(payload: FocusSessionRequest, user: StudentUser, db: Sess
 
 @app.get("/api/me/guardian/focus-sessions")
 def list_focus_sessions(user: StudentUser, db: Session = Depends(get_db), limit: int = Query(default=50, ge=1, le=200)) -> list[dict]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     rows = db.scalars(
         select(FocusSession).where(FocusSession.user_id == user.id)
         .order_by(FocusSession.started_at.desc(), FocusSession.id.desc()).limit(limit)
@@ -841,7 +1166,7 @@ def list_tasks(
     status_filter: str | None = Query(default=None, alias="status"),
     priority: str | None = Query(default=None),
 ) -> list[dict]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     statement = select(StudyTask).where(StudyTask.user_id == user.id)
     if status_filter:
         if status_filter not in {"pending", "in_progress", "completed"}:
@@ -857,7 +1182,7 @@ def list_tasks(
 
 @app.post("/api/me/planner/tasks", status_code=201)
 def create_task(payload: TaskRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     if payload.due_at and payload.due_at < utc_now():
         raise HTTPException(status_code=422, detail="Due date must be in the future.")
     task = StudyTask(user_id=user.id, **payload.model_dump())
@@ -876,7 +1201,7 @@ def owned_task(task_id: int, user_id: int, db: Session) -> StudyTask:
 
 @app.patch("/api/me/planner/tasks/{task_id}")
 def update_task(task_id: int, payload: TaskRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     if payload.due_at and payload.due_at < utc_now() and payload.status != "completed":
         raise HTTPException(status_code=422, detail="Due date must be in the future.")
     task = owned_task(task_id, user.id, db)
@@ -888,9 +1213,47 @@ def update_task(task_id: int, payload: TaskRequest, user: StudentUser, db: Sessi
 
 @app.delete("/api/me/planner/tasks/{task_id}", status_code=204, response_model=None)
 def delete_task(task_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
-    require_consent(db, user.id)
+    lock_consent_owner(db, user.id)
     task = owned_task(task_id, user.id, db)
     db.delete(task)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/me/planner/deletion-index")
+def planner_deletion_index(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+    """Return only opaque IDs and dates so owners can delete after withdrawal."""
+    lock_consent_owner(db, user.id)
+    tasks = db.scalars(select(StudyTask).where(StudyTask.user_id == user.id).order_by(StudyTask.updated_at.desc())).all()
+    distractions = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id).order_by(DistractionLog.occurred_at.desc())).all()
+    sessions = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id).order_by(FocusSession.started_at.desc())).all()
+    goals = db.scalars(select(WellbeingGoal).where(WellbeingGoal.user_id == user.id).order_by(WellbeingGoal.created_at.desc())).all()
+    return {
+        "tasks": [{"id": row.id, "updated_at": row.updated_at} for row in tasks],
+        "distractions": [{"id": row.id, "occurred_at": row.occurred_at} for row in distractions],
+        "focus_sessions": [{"id": row.id, "started_at": row.started_at} for row in sessions],
+        "goals": [{"id": row.id, "created_at": row.created_at} for row in goals],
+    }
+
+
+@app.delete("/api/me/planner/distractions/{distraction_id}", status_code=204, response_model=None)
+def delete_distraction(distraction_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
+    lock_consent_owner(db, user.id)
+    row = db.scalar(select(DistractionLog).where(DistractionLog.id == distraction_id, DistractionLog.user_id == user.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Distraction record not found.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.delete("/api/me/guardian/focus-sessions/{session_id}", status_code=204, response_model=None)
+def delete_focus_session(session_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
+    lock_consent_owner(db, user.id)
+    row = db.scalar(select(FocusSession).where(FocusSession.id == session_id, FocusSession.user_id == user.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Focus session not found.")
+    db.delete(row)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -900,21 +1263,20 @@ def planner_preference(db: Session, user_id: int) -> PlannerPreference:
     if preference is None:
         preference = PlannerPreference(user_id=user_id, commitments=[])
         db.add(preference)
-        db.commit()
-        db.refresh(preference)
+        db.flush()
     return preference
 
 
 @app.get("/api/me/planner/preferences")
 def get_planner_preferences(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     preference = planner_preference(db, user.id)
     return {"available_start": preference.available_start, "available_end": preference.available_end, "break_minutes": preference.break_minutes, "commitments": preference.commitments}
 
 
 @app.put("/api/me/planner/preferences")
 def update_planner_preferences(payload: PlannerPreferenceRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     if payload.available_start >= payload.available_end:
         raise HTTPException(status_code=422, detail="Available start must be before available end.")
     preference = planner_preference(db, user.id)
@@ -933,7 +1295,7 @@ def parse_clock(value: str) -> time:
 
 @app.post("/api/me/planner/plan")
 def generate_plan(payload: PlanRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     preference = planner_preference(db, user.id)
     start_value = payload.available_start or preference.available_start
     end_value = payload.available_end or preference.available_end
@@ -982,14 +1344,14 @@ def generate_plan(payload: PlanRequest, user: StudentUser, db: Session = Depends
 
 @app.get("/api/me/planner/distractions")
 def list_distractions(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     rows = db.scalars(select(DistractionLog).where(DistractionLog.user_id == user.id).order_by(DistractionLog.occurred_at.desc()).limit(100)).all()
     return [{"id": row.id, "category": row.category, "note": row.note, "occurred_at": row.occurred_at, "focus_session_id": row.focus_session_id} for row in rows]
 
 
 @app.post("/api/me/planner/distractions", status_code=201)
 def create_distraction(payload: DistractionRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     if payload.focus_session_id is not None and db.scalar(select(FocusSession).where(FocusSession.id == payload.focus_session_id, FocusSession.user_id == user.id)) is None:
         raise HTTPException(status_code=404, detail="Focus session not found.")
     row = DistractionLog(user_id=user.id, occurred_at=payload.occurred_at or utc_now(), **payload.model_dump(exclude={"occurred_at"}))
@@ -1001,7 +1363,7 @@ def create_distraction(payload: DistractionRequest, user: StudentUser, db: Sessi
 
 @app.get("/api/me/guardian/report")
 def guardian_report(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
     now = utc_now()
     current_start = min(
         rolling_window_start(db, FocusSession, user.id, FocusSession.started_at),
@@ -1014,7 +1376,9 @@ def guardian_report(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     previous_sessions = db.scalars(select(FocusSession).where(FocusSession.user_id == user.id, FocusSession.started_at >= previous_start, FocusSession.started_at < current_start)).all()
     current_surveys = db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id, SurveyResponse.submitted_at >= current_start)).all()
     previous_surveys = db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id, SurveyResponse.submitted_at >= previous_start, SurveyResponse.submitted_at < current_start)).all()
-    goals = guardian_settings(db, user.id)
+    # Guardian settings are governed by DEVICE_USAGE, separate from this
+    # assessment + journal report. Do not include them when that purpose is off.
+    goals = guardian_settings(db, user.id) if has_consent(db, user.id, ConsentPurpose.DEVICE_USAGE) else None
     report = {
         "period_days": 7,
         "focus_minutes": sum(row.completed_minutes for row in current_sessions),
@@ -1022,7 +1386,7 @@ def guardian_report(user: StudentUser, db: Session = Depends(get_db)) -> dict:
         "previous_focus_minutes": sum(row.completed_minutes for row in previous_sessions),
         "check_ins": len(current_surveys),
         "previous_check_ins": len(previous_surveys),
-        "goals": serialize_guardian_settings(goals),
+        "goals": serialize_guardian_settings(goals) if goals is not None else None,
         "usage": {"connected": False, "message": "Screen-time reporting will appear after a native client and explicit Usage Access permission are available."},
         "changes_available": bool(current_surveys and previous_surveys),
         "message": "Trends compare real records from the two seven-day periods." if current_surveys and previous_surveys else "Complete check-ins in both periods before a wellbeing trend is shown.",
@@ -1035,14 +1399,14 @@ def guardian_report(user: StudentUser, db: Session = Depends(get_db)) -> dict:
 
 @app.get("/api/me/journal")
 def list_journal_entries(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     rows = db.scalars(select(JournalEntry).where(JournalEntry.user_id == user.id).order_by(JournalEntry.updated_at.desc(), JournalEntry.id.desc())).all()
     return [{"id": row.id, "content": row.content, "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]
 
 
 @app.post("/api/me/journal", status_code=201)
 def create_journal_entry(payload: JournalEntryRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     row = JournalEntry(user_id=user.id, content=payload.content)
     db.add(row)
     db.commit()
@@ -1052,7 +1416,7 @@ def create_journal_entry(payload: JournalEntryRequest, user: StudentUser, db: Se
 
 @app.patch("/api/me/journal/{entry_id}")
 def update_journal_entry(entry_id: int, payload: JournalEntryRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     row = db.scalar(select(JournalEntry).where(JournalEntry.id == entry_id, JournalEntry.user_id == user.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Journal entry not found.")
@@ -1063,13 +1427,21 @@ def update_journal_entry(entry_id: int, payload: JournalEntryRequest, user: Stud
 
 @app.delete("/api/me/journal/{entry_id}", status_code=204, response_model=None)
 def delete_journal_entry(entry_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
-    require_consent(db, user.id)
+    lock_consent_owner(db, user.id)
     row = db.scalar(select(JournalEntry).where(JournalEntry.id == entry_id, JournalEntry.user_id == user.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Journal entry not found.")
     db.delete(row)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/me/journal/deletion-index")
+def journal_deletion_index(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
+    """Expose only IDs/timestamps required to delete owned entries."""
+    lock_consent_owner(db, user.id)
+    rows = db.scalars(select(JournalEntry).where(JournalEntry.user_id == user.id).order_by(JournalEntry.updated_at.desc())).all()
+    return [{"id": row.id, "updated_at": row.updated_at} for row in rows]
 
 
 def goal_progress(goal: WellbeingGoal, db: Session) -> float:
@@ -1109,14 +1481,14 @@ def serialize_goal(goal: WellbeingGoal, db: Session) -> dict:
 
 @app.get("/api/me/goals")
 def list_goals(user: StudentUser, db: Session = Depends(get_db)) -> list[dict]:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     goals = db.scalars(select(WellbeingGoal).where(WellbeingGoal.user_id == user.id, WellbeingGoal.is_active.is_(True)).order_by(WellbeingGoal.created_at.desc())).all()
     return [serialize_goal(goal, db) for goal in goals]
 
 
 @app.post("/api/me/goals", status_code=201)
 def create_goal(payload: GoalRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     goal = WellbeingGoal(user_id=user.id, **payload.model_dump())
     db.add(goal)
     db.commit()
@@ -1126,7 +1498,7 @@ def create_goal(payload: GoalRequest, user: StudentUser, db: Session = Depends(g
 
 @app.patch("/api/me/goals/{goal_id}")
 def update_goal(goal_id: int, payload: GoalRequest, user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_consent(db, user.id)
+    require_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
     goal = db.scalar(select(WellbeingGoal).where(WellbeingGoal.id == goal_id, WellbeingGoal.user_id == user.id, WellbeingGoal.is_active.is_(True)))
     if goal is None:
         raise HTTPException(status_code=404, detail="Goal not found.")
@@ -1138,11 +1510,11 @@ def update_goal(goal_id: int, payload: GoalRequest, user: StudentUser, db: Sessi
 
 @app.delete("/api/me/goals/{goal_id}", status_code=204, response_model=None)
 def delete_goal(goal_id: int, user: StudentUser, db: Session = Depends(get_db)) -> Response:
-    require_consent(db, user.id)
+    lock_consent_owner(db, user.id)
     goal = db.scalar(select(WellbeingGoal).where(WellbeingGoal.id == goal_id, WellbeingGoal.user_id == user.id))
     if goal is None:
         raise HTTPException(status_code=404, detail="Goal not found.")
-    goal.is_active = False
+    db.delete(goal)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1161,10 +1533,12 @@ def counselor_students(
     db: Session = Depends(get_db),
     risk: str | None = Query(default=None),
 ) -> list[dict]:
-    stmt = select(RiskPrediction, User).join(User, User.id == RiskPrediction.user_id).join(Consent, Consent.user_id == User.id).where(Consent.is_active.is_(True))
+    stmt = select(RiskPrediction, User).join(User, User.id == RiskPrediction.user_id)
     rows = db.execute(stmt.order_by(RiskPrediction.created_at.desc())).all()
     result = []
     for prediction, student in rows:
+        if not prediction_is_currently_authorized(db, prediction):
+            continue
         if risk and risk not in {prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk}:
             continue
         result.append({"student_id": pseudonym(student.id), "prediction_id": prediction.id, "stress_risk": prediction.stress_risk, "anxiety_risk": prediction.anxiety_risk, "depression_risk": prediction.depression_risk, "reviewed": prediction.reviewed_by_counselor, "created_at": prediction.created_at})
@@ -1173,8 +1547,17 @@ def counselor_students(
 
 @app.get("/api/counselor/alerts")
 def counselor_alerts(user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> list[dict]:
-    rows = db.scalars(select(Alert).where(Alert.resolved.is_(False)).order_by(Alert.created_at.desc())).all()
-    return [{"id": alert.id, "student_id": pseudonym(alert.user_id), "priority": alert.priority, "reason": alert.reason, "created_at": alert.created_at} for alert in rows]
+    rows = db.scalars(
+        select(Alert)
+        .where(Alert.resolved.is_(False))
+        .order_by(Alert.created_at.desc())
+    ).all()
+    result = []
+    for alert in rows:
+        prediction = db.get(RiskPrediction, alert.prediction_id)
+        if prediction is not None and prediction_is_currently_authorized(db, prediction):
+            result.append({"id": alert.id, "student_id": pseudonym(alert.user_id), "priority": alert.priority, "reason": alert.reason, "created_at": alert.created_at})
+    return result
 
 
 @app.get("/api/counselor/students/{student_id}")
@@ -1185,9 +1568,10 @@ def counselor_student_detail(student_id: str, user: User = Depends(require_roles
     )
     if student is None or student.role != "student":
         raise HTTPException(status_code=404, detail="Student not found.")
+    require_active_student_consent(db, student.id)
     audit(db, user, "view_individual_record", student.id)
-    predictions = db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at.desc())).all()
-    return {"student_id": pseudonym(student.id), "predictions": predictions}
+    predictions = [row for row in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, row)]
+    return {"student_id": pseudonym(student.id), "predictions": [serialize_prediction(row) for row in predictions]}
 
 
 @app.post("/api/counselor/students/{student_id}/reveal")
@@ -1198,6 +1582,7 @@ def reveal_identity(student_id: str, reason: str = Query(min_length=10, max_leng
     )
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found.")
+    require_active_student_consent(db, student.id)
     audit(db, user, "reveal_identity", student.id, reason)
     return {"student_id": pseudonym(student.id), "full_name": student.full_name, "email": student.email}
 
@@ -1210,6 +1595,7 @@ def add_case_note(student_id: str, payload: CaseNoteRequest, user: User = Depend
     )
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found.")
+    require_active_student_consent(db, student.id)
     db.add(CaseNote(student_id=student.id, counselor_id=user.id, note=payload.note))
     db.commit()
     audit(db, user, "add_case_note", student.id)
@@ -1220,6 +1606,9 @@ def add_case_note(student_id: str, payload: CaseNoteRequest, user: User = Depend
 def mark_reviewed(prediction_id: int, user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> dict[str, bool]:
     prediction = db.get(RiskPrediction, prediction_id)
     if prediction is None:
+        raise HTTPException(status_code=404, detail="Prediction not found.")
+    require_active_student_consent(db, prediction.user_id)
+    if not prediction_is_currently_authorized(db, prediction):
         raise HTTPException(status_code=404, detail="Prediction not found.")
     prediction.reviewed_by_counselor = True
     db.commit()
@@ -1233,9 +1622,12 @@ def export_student_data(student_id: str, user: User = Depends(require_roles("cou
         (candidate for candidate in db.scalars(select(User).where(User.role == "student")).all() if pseudonym(candidate.id) == student_id), None)
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found.")
+    require_active_student_consent(db, student.id)
     audit(db, user, "export_individual_record", student.id)
     rows = ["pseudonymous_student_id,stress_risk,anxiety_risk,depression_risk,reviewed"]
     for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at)).all():
+        if not prediction_is_currently_authorized(db, prediction):
+            continue
         rows.append(",".join([pseudonym(student.id), prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk, str(prediction.reviewed_by_counselor)]))
     return StreamingResponse(iter(["\n".join(rows)]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=student-risk-export.csv"})
 
@@ -1274,8 +1666,13 @@ def admin_audit(user: User = Depends(require_roles("admin")), db: Session = Depe
 
 @app.get("/api/admin/stats")
 def admin_stats(user: User = Depends(require_roles("admin")), db: Session = Depends(get_db)) -> dict:
-    counts = db.execute(select(RiskPrediction.stress_risk, func.count()).group_by(RiskPrediction.stress_risk)).all()
-    return {"students_with_consent": db.scalar(select(func.count()).select_from(Consent).where(Consent.is_active.is_(True))), "stress_risk_counts": {str(level): count for level, count in counts}}
+    counts: dict[str, int] = {}
+    authorized_users: set[int] = set()
+    for prediction in db.scalars(select(RiskPrediction)).all():
+        if prediction_is_currently_authorized(db, prediction):
+            authorized_users.add(prediction.user_id)
+            counts[prediction.stress_risk] = counts.get(prediction.stress_risk, 0) + 1
+    return {"students_with_consent": len(authorized_users), "stress_risk_counts": counts}
 
 
 @app.get("/api/admin/models", response_model=None)
@@ -1312,6 +1709,7 @@ def run_retention(user: User = Depends(require_roles("admin")), db: Session = De
 
 @app.delete("/api/me/data")
 def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str, bool]:
+    lock_consent_owner(db, user.id)
     audit(db, user, "delete_my_data", user.id)
     db.query(Alert).filter_by(user_id=user.id).delete()
     db.query(RefreshToken).filter_by(user_id=user.id).delete()
@@ -1329,6 +1727,7 @@ def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str
     db.query(PlannerPreference).filter_by(user_id=user.id).delete()
     db.query(StudyTask).filter_by(user_id=user.id).delete()
     db.query(Consent).filter_by(user_id=user.id).delete()
+    db.query(ConsentEvent).filter_by(user_id=user.id).delete()
     db.commit()
     return {"deleted": True}
 
