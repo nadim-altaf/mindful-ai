@@ -173,6 +173,12 @@ def lock_consent_owner(db: Session, user_id: int) -> None:
     db.execute(update(User).where(User.id == user_id).values(id=User.id))
 
 
+def lock_consent_owners(db: Session, user_ids: list[int]) -> None:
+    """Acquire multiple owner-row locks in a stable order to avoid lock cycles."""
+    for user_id in sorted(set(user_ids)):
+        lock_consent_owner(db, user_id)
+
+
 def lock_auth_user(db: Session, user_id: int) -> None:
     """Serialize login, refresh, logout, and password reset for one account."""
     if db.bind is not None and db.bind.dialect.name == "sqlite":
@@ -1586,6 +1592,16 @@ def counselor_students(
     db: Session = Depends(get_db),
     risk: str | None = Query(default=None),
 ) -> list[dict]:
+    owner_ids = db.scalars(
+        select(RiskPrediction.user_id)
+        .join(CounselorStudentAssignment, CounselorStudentAssignment.student_id == RiskPrediction.user_id)
+        .where(
+            CounselorStudentAssignment.counselor_id == user.id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+        )
+        .distinct()
+    ).all()
+    lock_consent_owners(db, owner_ids)
     stmt = (
         select(RiskPrediction, User)
         .join(User, User.id == RiskPrediction.user_id)
@@ -1611,6 +1627,17 @@ def counselor_students(
 
 @app.get("/api/counselor/alerts")
 def counselor_alerts(user: CounselorUser, db: Session = Depends(get_db)) -> list[dict]:
+    owner_ids = db.scalars(
+        select(Alert.user_id)
+        .join(CounselorStudentAssignment, CounselorStudentAssignment.student_id == Alert.user_id)
+        .where(
+            Alert.resolved.is_(False),
+            CounselorStudentAssignment.counselor_id == user.id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+        )
+        .distinct()
+    ).all()
+    lock_consent_owners(db, owner_ids)
     rows = db.scalars(
         select(Alert)
         .where(Alert.resolved.is_(False))

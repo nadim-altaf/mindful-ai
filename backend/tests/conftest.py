@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
-from backend.app.database import Base, get_db
+from backend.app.database import Base, configure_sqlite_foreign_keys, get_db
 from backend.app.main import app
 
 
@@ -12,6 +12,7 @@ from backend.app.main import app
 def client():
     app.state.limiter.reset()
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    configure_sqlite_foreign_keys(engine)
     Base.metadata.create_all(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 

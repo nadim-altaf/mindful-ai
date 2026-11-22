@@ -621,6 +621,17 @@ def test_counselor_assignment_revocation_serializes_with_protected_read(tmp_path
     engine.dispose()
 
 
+def test_multiple_owner_locks_use_stable_order(monkeypatch):
+    acquired = []
+    monkeypatch.setattr(
+        main_module,
+        "lock_consent_owner",
+        lambda _db, user_id: acquired.append(user_id),
+    )
+    main_module.lock_consent_owners(object(), [13, 4, 9, 4, 2])
+    assert acquired == [2, 4, 9, 13]
+
+
 def test_each_consent_withdrawal_preserves_other_explicit_choices(client):
     headers = auth(register(client))
     all_purposes = {
@@ -1091,6 +1102,15 @@ def test_individual_record_view_is_audited(client):
     assert client.get(f"/api/counselor/students/{student_id}", headers=auth(counselor_token)).status_code == 404
     assert client.delete("/api/consent", headers=student_headers).status_code == 200
     assert client.get(f"/api/counselor/students/{student_ref}", headers=auth(counselor_token)).status_code == 404
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/reveal?reason=authorized+case+review",
+        headers=auth(counselor_token),
+    ).status_code == 404
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/notes",
+        headers=auth(counselor_token),
+        json={"note": "Should not be saved after consent withdrawal"},
+    ).status_code == 404
     assert client.get(f"/api/counselor/students/{student_ref}/export", headers=auth(counselor_token)).status_code == 404
     assert client.post(f"/api/counselor/predictions/{prediction_id}/review", headers=auth(counselor_token)).status_code == 404
     assert client.get("/api/counselor/students", headers=auth(counselor_token)).json() == []
@@ -1130,6 +1150,8 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
         session.refresh(counselor_b)
         session.refresh(admin)
         student_id, prediction_id = student.id, prediction.id
+        session.add(Alert(prediction_id=prediction_id, user_id=student_id, reason="Synthetic review alert"))
+        session.commit()
         counselor_a_id, counselor_b_id = counselor_a.id, counselor_b.id
         counselor_a_headers = auth(access_for(session, counselor_a))
         counselor_b_headers = auth(access_for(session, counselor_b))
@@ -1138,16 +1160,26 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
     student_ref = main_module.pseudonym(student_id)
     assignment = {"counselor_id": counselor_a_id, "student_id": student_id}
     assert client.put("/api/admin/counselor-assignments", json=assignment, headers=admin_headers).json() == {"assigned": True}
+    assert client.put("/api/admin/counselor-assignments", json=assignment, headers=admin_headers).json() == {"assigned": True}
+    with client.session_factory() as session:
+        assert session.scalar(select(func.count(CounselorStudentAssignment.id))) == 1
+        assert session.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "grant_counselor_student_access")) == 1
 
     # An assigned counselor can access the pseudonymous record and actions.
     listing = client.get("/api/counselor/students", headers=counselor_a_headers)
     assert listing.status_code == 200
     assert [row["student_id"] for row in listing.json()] == [student_ref]
+    assert [row["student_id"] for row in client.get("/api/counselor/alerts", headers=counselor_a_headers).json()] == [student_ref]
     assert client.get("/api/admin/users", headers=admin_headers).json()[0].keys() >= {
         "id", "email", "full_name", "role", "is_active",
     }
     assert all("password_hash" not in row for row in client.get("/api/admin/users", headers=admin_headers).json())
     assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 200
+    reveal = client.post(
+        f"/api/counselor/students/{student_ref}/reveal?reason=authorized+case+review",
+        headers=counselor_a_headers,
+    )
+    assert reveal.status_code == 200
     assert client.post(
         f"/api/counselor/students/{student_ref}/notes",
         headers=counselor_a_headers,
@@ -1195,6 +1227,21 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
     ).json() == {"assigned": False}
     assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 404
     assert client.get("/api/counselor/students", headers=counselor_a_headers).json() == []
+    assert client.get("/api/counselor/alerts", headers=counselor_a_headers).json() == []
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/reveal?reason=authorized+case+review",
+        headers=counselor_a_headers,
+    ).status_code == 404
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/notes",
+        headers=counselor_a_headers,
+        json={"note": "Should not be saved after revocation"},
+    ).status_code == 404
+    assert client.get(f"/api/counselor/students/{student_ref}/export", headers=counselor_a_headers).status_code == 404
+    assert client.post(
+        f"/api/counselor/predictions/{prediction_id}/review",
+        headers=counselor_a_headers,
+    ).status_code == 404
     assert client.put("/api/admin/counselor-assignments", json=assignment, headers=admin_headers).json() == {"assigned": True}
     assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 200
 
@@ -1203,6 +1250,9 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
         audit_actions = set(session.scalars(select(AuditLog.action)).all())
         assert "grant_counselor_student_access" in audit_actions
         assert "revoke_counselor_student_access" in audit_actions
+        assert session.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "grant_counselor_student_access")) == 2
+        assert session.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "revoke_counselor_student_access")) == 1
+        assert session.scalar(select(func.count(CounselorStudentAssignment.id))) == 1
 
 
 def test_forged_identity_role_and_owner_fields_are_ignored(client):
