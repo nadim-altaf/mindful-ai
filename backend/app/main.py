@@ -19,9 +19,10 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .database import get_db
 from .deps import current_user, require_roles
-from .models import Alert, AuditLog, CaseNote, Consent, ConsentEvent, ConsentPurpose, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
+from .models import Alert, AuditLog, CaseNote, Consent, ConsentEvent, ConsentPurpose, CounselorStudentAssignment, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
 from .schemas import (
     CaseNoteRequest,
+    CounselorAssignmentRequest,
     ConsentResponse,
     ConsentChoicesRequest,
     ConsentPurposeStatus,
@@ -110,6 +111,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 DbUser = Annotated[User, Depends(current_user)]
 StudentUser = Annotated[User, Depends(require_roles("student"))]
+CounselorUser = Annotated[User, Depends(require_roles("counselor"))]
 
 
 def pseudonym(user_id: int) -> str:
@@ -265,6 +267,57 @@ def require_active_student_consent(db: Session, user_id: int) -> None:
         or not has_consent(db, user_id, ConsentPurpose.JOURNAL_LIFESTYLE)
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
+
+
+def counselor_assignment_is_active(db: Session, counselor_id: int, student_id: int) -> bool:
+    """Check a counselor's explicit grant while serializing against revocation."""
+    lock_consent_owner(db, student_id)
+    return db.scalar(
+        select(CounselorStudentAssignment.id).where(
+            CounselorStudentAssignment.counselor_id == counselor_id,
+            CounselorStudentAssignment.student_id == student_id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+        )
+    ) is not None
+
+
+def require_counselor_student_access(db: Session, counselor_id: int, student_id: int) -> User:
+    """Return an explicitly assigned, consent-active student or a uniform 404."""
+    lock_consent_owner(db, student_id)
+    student = db.get(User, student_id)
+    if (
+        student is None
+        or student.role != "student"
+        or not student.is_active
+        or db.scalar(
+            select(CounselorStudentAssignment.id).where(
+                CounselorStudentAssignment.counselor_id == counselor_id,
+                CounselorStudentAssignment.student_id == student_id,
+                CounselorStudentAssignment.revoked_at.is_(None),
+            )
+        ) is None
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    require_active_student_consent(db, student_id)
+    return student
+
+
+def assigned_student_by_pseudonym(db: Session, counselor_id: int, student_pseudonym: str) -> User:
+    """Resolve only within the caller's active assignment set; never accept raw IDs."""
+    students = db.scalars(
+        select(User)
+        .join(CounselorStudentAssignment, CounselorStudentAssignment.student_id == User.id)
+        .where(
+            CounselorStudentAssignment.counselor_id == counselor_id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+            User.role == "student",
+            User.is_active.is_(True),
+        )
+    ).all()
+    student = next((candidate for candidate in students if pseudonym(candidate.id) == student_pseudonym), None)
+    if student is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    return require_counselor_student_access(db, counselor_id, student.id)
 
 
 def audit(db: Session, actor: User, action: str, target_user_id: int | None = None, reason: str | None = None) -> None:
@@ -1529,14 +1582,25 @@ def support_resources(user: StudentUser) -> list[dict[str, str]]:
 
 @app.get("/api/counselor/students")
 def counselor_students(
-    user: User = Depends(require_roles("counselor", "admin")),
+    user: CounselorUser,
     db: Session = Depends(get_db),
     risk: str | None = Query(default=None),
 ) -> list[dict]:
-    stmt = select(RiskPrediction, User).join(User, User.id == RiskPrediction.user_id)
+    stmt = (
+        select(RiskPrediction, User)
+        .join(User, User.id == RiskPrediction.user_id)
+        .join(CounselorStudentAssignment, CounselorStudentAssignment.student_id == User.id)
+        .where(
+            CounselorStudentAssignment.counselor_id == user.id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+            User.is_active.is_(True),
+        )
+    )
     rows = db.execute(stmt.order_by(RiskPrediction.created_at.desc())).all()
     result = []
     for prediction, student in rows:
+        if not counselor_assignment_is_active(db, user.id, student.id):
+            continue
         if not prediction_is_currently_authorized(db, prediction):
             continue
         if risk and risk not in {prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk}:
@@ -1546,7 +1610,7 @@ def counselor_students(
 
 
 @app.get("/api/counselor/alerts")
-def counselor_alerts(user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> list[dict]:
+def counselor_alerts(user: CounselorUser, db: Session = Depends(get_db)) -> list[dict]:
     rows = db.scalars(
         select(Alert)
         .where(Alert.resolved.is_(False))
@@ -1554,6 +1618,8 @@ def counselor_alerts(user: User = Depends(require_roles("counselor", "admin")), 
     ).all()
     result = []
     for alert in rows:
+        if not counselor_assignment_is_active(db, user.id, alert.user_id):
+            continue
         prediction = db.get(RiskPrediction, alert.prediction_id)
         if prediction is not None and prediction_is_currently_authorized(db, prediction):
             result.append({"id": alert.id, "student_id": pseudonym(alert.user_id), "priority": alert.priority, "reason": alert.reason, "created_at": alert.created_at})
@@ -1561,75 +1627,146 @@ def counselor_alerts(user: User = Depends(require_roles("counselor", "admin")), 
 
 
 @app.get("/api/counselor/students/{student_id}")
-def counselor_student_detail(student_id: str, user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> dict:
-    student = db.get(User, int(student_id)) if student_id.isdigit() else next(
-        (candidate for candidate in db.scalars(select(User).where(User.role == "student")).all() if pseudonym(candidate.id) == student_id),
-        None,
-    )
-    if student is None or student.role != "student":
-        raise HTTPException(status_code=404, detail="Student not found.")
-    require_active_student_consent(db, student.id)
-    audit(db, user, "view_individual_record", student.id)
+def counselor_student_detail(student_id: str, user: CounselorUser, db: Session = Depends(get_db)) -> dict:
+    student = assigned_student_by_pseudonym(db, user.id, student_id)
     predictions = [row for row in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, row)]
-    return {"student_id": pseudonym(student.id), "predictions": [serialize_prediction(row) for row in predictions]}
+    response = {"student_id": pseudonym(student.id), "predictions": [serialize_prediction(row) for row in predictions]}
+    db.add(AuditLog(actor_id=user.id, action="view_individual_record", target_user_id=student.id))
+    db.commit()
+    return response
 
 
 @app.post("/api/counselor/students/{student_id}/reveal")
-def reveal_identity(student_id: str, reason: str = Query(min_length=10, max_length=500), user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> dict[str, str]:
-    student = db.get(User, int(student_id)) if student_id.isdigit() else next(
-        (candidate for candidate in db.scalars(select(User).where(User.role == "student")).all() if pseudonym(candidate.id) == student_id),
-        None,
-    )
-    if student is None:
-        raise HTTPException(status_code=404, detail="Student not found.")
-    require_active_student_consent(db, student.id)
-    audit(db, user, "reveal_identity", student.id, reason)
-    return {"student_id": pseudonym(student.id), "full_name": student.full_name, "email": student.email}
+def reveal_identity(student_id: str, user: CounselorUser, reason: str = Query(min_length=10, max_length=500), db: Session = Depends(get_db)) -> dict[str, str]:
+    student = assigned_student_by_pseudonym(db, user.id, student_id)
+    response = {"student_id": pseudonym(student.id), "full_name": student.full_name, "email": student.email}
+    db.add(AuditLog(actor_id=user.id, action="reveal_identity", target_user_id=student.id, reason=reason))
+    db.commit()
+    return response
 
 
 @app.post("/api/counselor/students/{student_id}/notes", status_code=201)
-def add_case_note(student_id: str, payload: CaseNoteRequest, user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> dict[str, int]:
-    student = db.get(User, int(student_id)) if student_id.isdigit() else next(
-        (candidate for candidate in db.scalars(select(User).where(User.role == "student")).all() if pseudonym(candidate.id) == student_id),
-        None,
-    )
-    if student is None:
-        raise HTTPException(status_code=404, detail="Student not found.")
-    require_active_student_consent(db, student.id)
-    db.add(CaseNote(student_id=student.id, counselor_id=user.id, note=payload.note))
+def add_case_note(student_id: str, payload: CaseNoteRequest, user: CounselorUser, db: Session = Depends(get_db)) -> dict[str, int]:
+    student = assigned_student_by_pseudonym(db, user.id, student_id)
+    note = CaseNote(student_id=student.id, counselor_id=user.id, note=payload.note)
+    db.add(note)
+    db.flush()
+    note_id = note.id
+    db.add(AuditLog(actor_id=user.id, action="add_case_note", target_user_id=student.id))
     db.commit()
-    audit(db, user, "add_case_note", student.id)
-    return {"id": db.scalar(select(func.max(CaseNote.id)))}
+    return {"id": note_id}
 
 
 @app.post("/api/counselor/predictions/{prediction_id}/review")
-def mark_reviewed(prediction_id: int, user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> dict[str, bool]:
-    prediction = db.get(RiskPrediction, prediction_id)
+def mark_reviewed(prediction_id: int, user: CounselorUser, db: Session = Depends(get_db)) -> dict[str, bool]:
+    prediction = db.scalar(
+        select(RiskPrediction)
+        .join(CounselorStudentAssignment, CounselorStudentAssignment.student_id == RiskPrediction.user_id)
+        .where(
+            RiskPrediction.id == prediction_id,
+            CounselorStudentAssignment.counselor_id == user.id,
+            CounselorStudentAssignment.revoked_at.is_(None),
+        )
+    )
     if prediction is None:
         raise HTTPException(status_code=404, detail="Prediction not found.")
-    require_active_student_consent(db, prediction.user_id)
+    require_counselor_student_access(db, user.id, prediction.user_id)
     if not prediction_is_currently_authorized(db, prediction):
         raise HTTPException(status_code=404, detail="Prediction not found.")
     prediction.reviewed_by_counselor = True
+    db.add(AuditLog(actor_id=user.id, action="mark_prediction_reviewed", target_user_id=prediction.user_id))
     db.commit()
-    audit(db, user, "mark_prediction_reviewed", prediction.user_id)
     return {"reviewed": True}
 
 
 @app.get("/api/counselor/students/{student_id}/export")
-def export_student_data(student_id: str, user: User = Depends(require_roles("counselor", "admin")), db: Session = Depends(get_db)) -> StreamingResponse:
-    student = db.get(User, int(student_id)) if student_id.isdigit() else next(
-        (candidate for candidate in db.scalars(select(User).where(User.role == "student")).all() if pseudonym(candidate.id) == student_id), None)
-    if student is None:
-        raise HTTPException(status_code=404, detail="Student not found.")
-    require_active_student_consent(db, student.id)
-    audit(db, user, "export_individual_record", student.id)
+def export_student_data(student_id: str, user: CounselorUser, db: Session = Depends(get_db)) -> StreamingResponse:
+    student = assigned_student_by_pseudonym(db, user.id, student_id)
     rows = ["pseudonymous_student_id,stress_risk,anxiety_risk,depression_risk,reviewed"]
     for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at)).all():
         if not prediction_is_currently_authorized(db, prediction):
             continue
         rows.append(",".join([pseudonym(student.id), prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk, str(prediction.reviewed_by_counselor)]))
-    return StreamingResponse(iter(["\n".join(rows)]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=student-risk-export.csv"})
+    export_content = "\n".join(rows)
+    db.add(AuditLog(actor_id=user.id, action="export_individual_record", target_user_id=student.id))
+    db.commit()
+    return StreamingResponse(iter([export_content]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=student-risk-export.csv"})
+
+
+@app.put("/api/admin/counselor-assignments")
+def grant_counselor_student_access(
+    payload: CounselorAssignmentRequest,
+    user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    """Grant one explicit counselor-to-student relationship; admins do not gain record access."""
+    lock_consent_owner(db, payload.student_id)
+    counselor = db.get(User, payload.counselor_id)
+    student = db.get(User, payload.student_id)
+    if counselor is None or counselor.role != "counselor" or not counselor.is_active:
+        raise HTTPException(status_code=404, detail="Counselor not found.")
+    if student is None or student.role != "student" or not student.is_active:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    assignment = db.scalar(
+        select(CounselorStudentAssignment).where(
+            CounselorStudentAssignment.counselor_id == counselor.id,
+            CounselorStudentAssignment.student_id == student.id,
+        )
+    )
+    if assignment is not None and assignment.revoked_at is None:
+        return {"assigned": True}
+
+    now = utc_now()
+    if assignment is None:
+        assignment = CounselorStudentAssignment(
+            counselor_id=counselor.id,
+            student_id=student.id,
+            assigned_by=user.id,
+            assigned_at=now,
+        )
+        db.add(assignment)
+    else:
+        assignment.assigned_by = user.id
+        assignment.assigned_at = now
+        assignment.revoked_at = None
+    db.add(AuditLog(
+        actor_id=user.id,
+        action="grant_counselor_student_access",
+        target_user_id=student.id,
+        reason=f"counselor_id={counselor.id}",
+    ))
+    db.commit()
+    return {"assigned": True}
+
+
+@app.delete("/api/admin/counselor-assignments/{counselor_id}/{student_id}")
+def revoke_counselor_student_access(
+    counselor_id: int,
+    student_id: int,
+    user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    """Revoke one explicit grant without deleting its audit history."""
+    lock_consent_owner(db, student_id)
+    assignment = db.scalar(
+        select(CounselorStudentAssignment).where(
+            CounselorStudentAssignment.counselor_id == counselor_id,
+            CounselorStudentAssignment.student_id == student_id,
+        )
+    )
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Assignment not found.")
+    if assignment.revoked_at is None:
+        assignment.revoked_at = utc_now()
+        db.add(AuditLog(
+            actor_id=user.id,
+            action="revoke_counselor_student_access",
+            target_user_id=student_id,
+            reason=f"counselor_id={counselor_id}",
+        ))
+        db.commit()
+    return {"assigned": False}
 
 
 @app.get("/api/admin/users", response_model=list[UserResponse])
@@ -1710,7 +1847,7 @@ def run_retention(user: User = Depends(require_roles("admin")), db: Session = De
 @app.delete("/api/me/data")
 def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str, bool]:
     lock_consent_owner(db, user.id)
-    audit(db, user, "delete_my_data", user.id)
+    db.add(AuditLog(actor_id=user.id, action="delete_my_data", target_user_id=user.id))
     db.query(Alert).filter_by(user_id=user.id).delete()
     db.query(RefreshToken).filter_by(user_id=user.id).delete()
     db.query(PasswordResetToken).filter_by(user_id=user.id).delete()
@@ -1728,6 +1865,10 @@ def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str
     db.query(StudyTask).filter_by(user_id=user.id).delete()
     db.query(Consent).filter_by(user_id=user.id).delete()
     db.query(ConsentEvent).filter_by(user_id=user.id).delete()
+    db.query(CounselorStudentAssignment).filter(
+        CounselorStudentAssignment.student_id == user.id,
+        CounselorStudentAssignment.revoked_at.is_(None),
+    ).update({CounselorStudentAssignment.revoked_at: utc_now()}, synchronize_session=False)
     db.commit()
     return {"deleted": True}
 

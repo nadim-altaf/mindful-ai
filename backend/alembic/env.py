@@ -36,9 +36,11 @@ def reconcile_legacy_sqlite_schema(connection) -> None:
         MigrationContext.configure(connection),
         target_metadata,
     )
-    allowed_legacy_consent_deltas = all(
+    allowed_legacy_migration_deltas = all(
         (difference[0] == "add_table" and difference[1].name == "consent_events")
         or (difference[0] == "add_index" and difference[1].table.name == "consent_events")
+        or (difference[0] == "add_table" and difference[1].name == "counselor_student_assignments")
+        or (difference[0] == "add_index" and difference[1].table.name == "counselor_student_assignments")
         or (difference[0] == "add_column" and difference[2] == "risk_predictions" and difference[3].name == "consent_event_ids")
         or (difference[0] == "add_column" and difference[2] == "refresh_tokens" and difference[3].name == "family_id")
         or (difference[0] == "add_index" and difference[1].table.name == "refresh_tokens" and difference[1].name == "ix_refresh_tokens_family_id")
@@ -51,7 +53,7 @@ def reconcile_legacy_sqlite_schema(connection) -> None:
     legacy_consent_schema = (
         added_legacy_consent_table
         and "consents" in application_tables
-        and allowed_legacy_consent_deltas
+        and allowed_legacy_migration_deltas
     )
     if differences and not legacy_consent_schema:
         raise RuntimeError(

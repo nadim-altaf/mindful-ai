@@ -117,6 +117,11 @@ class CaseNoteRequest(BaseModel):
     note: str = Field(min_length=1, max_length=5000)
 
 
+class CounselorAssignmentRequest(BaseModel):
+    counselor_id: int = Field(ge=1)
+    student_id: int = Field(ge=1)
+
+
 class UserResponse(BaseModel):
     id: int
     email: EmailStr

@@ -10,8 +10,10 @@ from sqlalchemy.orm import sessionmaker
 from backend.app.models import (
     Alert,
     AuditLog,
+    CaseNote,
     Consent,
     ConsentEvent,
+    CounselorStudentAssignment,
     DeviceUsageSummary,
     DistractionLog,
     FocusSession,
@@ -551,6 +553,74 @@ def test_consent_withdrawal_serializes_behind_in_progress_protected_work(tmp_pat
     Base.metadata.drop_all(engine); engine.dispose()
 
 
+def test_counselor_assignment_revocation_serializes_with_protected_read(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'assignment-race.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    with sessions() as setup:
+        counselor = User(email="race-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor", role="counselor")
+        student = User(email="race-student@example.com", password_hash=hash_password("password123"), full_name="Student")
+        setup.add_all([counselor, student])
+        setup.commit()
+        setup.add_all([
+            CounselorStudentAssignment(counselor_id=counselor.id, student_id=student.id),
+            ConsentEvent(user_id=student.id, purpose="wellbeing_assessments", is_granted=True, version="test"),
+            ConsentEvent(user_id=student.id, purpose="journal_lifestyle", is_granted=True, version="test"),
+        ])
+        setup.commit()
+        counselor_id, student_id = counselor.id, student.id
+
+    access_locked = Event()
+    release_read = Event()
+    revocation_started = Event()
+    revocation_done = Event()
+
+    def protected_read():
+        with sessions() as session:
+            main_module.require_counselor_student_access(session, counselor_id, student_id)
+            access_locked.set()
+            assert release_read.wait(3)
+            assert session.scalar(select(CounselorStudentAssignment.id).where(
+                CounselorStudentAssignment.counselor_id == counselor_id,
+                CounselorStudentAssignment.student_id == student_id,
+                CounselorStudentAssignment.revoked_at.is_(None),
+            )) is not None
+            session.rollback()
+
+    def revoke_assignment():
+        assert access_locked.wait(3)
+        revocation_started.set()
+        with sessions() as session:
+            main_module.lock_consent_owner(session, student_id)
+            assignment = session.scalar(select(CounselorStudentAssignment).where(
+                CounselorStudentAssignment.counselor_id == counselor_id,
+                CounselorStudentAssignment.student_id == student_id,
+            ))
+            assignment.revoked_at = main_module.utc_now()
+            session.commit()
+        revocation_done.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reader = pool.submit(protected_read)
+        revoker = pool.submit(revoke_assignment)
+        assert revocation_started.wait(3)
+        sleep(0.1)
+        assert not revocation_done.is_set()
+        release_read.set()
+        reader.result(timeout=3)
+        revoker.result(timeout=3)
+
+    with sessions() as session:
+        try:
+            main_module.require_counselor_student_access(session, counselor_id, student_id)
+        except HTTPException as error:
+            assert error.status_code == 404
+        else:
+            raise AssertionError("A revoked counselor assignment remained authorized")
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
 def test_each_consent_withdrawal_preserves_other_explicit_choices(client):
     headers = auth(register(client))
     all_purposes = {
@@ -995,6 +1065,11 @@ def test_individual_record_view_is_audited(client):
         counselor_token = access_for(session, counselor)
         student = session.query(User).filter_by(email="student@example.com").one()
         student_id = student.id
+        session.add(CounselorStudentAssignment(
+            counselor_id=counselor.id,
+            student_id=student_id,
+            assigned_by=counselor.id,
+        ))
         grants = main_module.consent_events_by_purpose(session, student_id)
         prediction = RiskPrediction(
             user_id=student_id,
@@ -1010,17 +1085,175 @@ def test_individual_record_view_is_audited(client):
         prediction_id = prediction.id
         session.add(Alert(prediction_id=prediction_id, user_id=student_id, reason="Review requested"))
         session.commit()
-    response = client.get(f"/api/counselor/students/{student_id}", headers=auth(counselor_token))
+    student_ref = main_module.pseudonym(student_id)
+    response = client.get(f"/api/counselor/students/{student_ref}", headers=auth(counselor_token))
     assert response.status_code == 200
-    assert client.delete("/api/consent", headers=student_headers).status_code == 200
     assert client.get(f"/api/counselor/students/{student_id}", headers=auth(counselor_token)).status_code == 404
-    assert client.get(f"/api/counselor/students/{student_id}/export", headers=auth(counselor_token)).status_code == 404
+    assert client.delete("/api/consent", headers=student_headers).status_code == 200
+    assert client.get(f"/api/counselor/students/{student_ref}", headers=auth(counselor_token)).status_code == 404
+    assert client.get(f"/api/counselor/students/{student_ref}/export", headers=auth(counselor_token)).status_code == 404
     assert client.post(f"/api/counselor/predictions/{prediction_id}/review", headers=auth(counselor_token)).status_code == 404
     assert client.get("/api/counselor/students", headers=auth(counselor_token)).json() == []
     assert client.get("/api/counselor/alerts", headers=auth(counselor_token)).json() == []
     with client.session_factory() as session:
         event = session.query(AuditLog).filter_by(action="view_individual_record", target_user_id=student_id).one()
         assert event.actor_id is not None
+
+
+def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inherit_it(client):
+    student_headers = auth(register(client, "assigned-student@example.com"))
+    assert grant_all(client, student_headers).status_code == 200
+    client.post("/api/surveys", json={"phq9_total": 3, "gad7_total": 2, "phq9_item_9": 0}, headers=student_headers)
+
+    with client.session_factory() as session:
+        student = session.scalar(select(User).where(User.email == "assigned-student@example.com"))
+        grants = main_module.consent_events_by_purpose(session, student.id)
+        prediction = RiskPrediction(
+            user_id=student.id,
+            stress_risk="Low",
+            anxiety_risk="Low",
+            depression_risk="Low",
+            confidence={},
+            top_factors={},
+            consent_event_ids={
+                "wellbeing_assessments": str(grants[main_module.ConsentPurpose.WELLBEING_ASSESSMENTS].id),
+                "journal_lifestyle": str(grants[main_module.ConsentPurpose.JOURNAL_LIFESTYLE].id),
+            },
+        )
+        counselor_a = User(email="assigned-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor A", role="counselor")
+        counselor_b = User(email="unassigned-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor B", role="counselor")
+        admin = User(email="assignment-admin@example.com", password_hash=hash_password("password123"), full_name="Admin", role="admin")
+        session.add_all([prediction, counselor_a, counselor_b, admin])
+        session.commit()
+        session.refresh(prediction)
+        session.refresh(counselor_a)
+        session.refresh(counselor_b)
+        session.refresh(admin)
+        student_id, prediction_id = student.id, prediction.id
+        counselor_a_id, counselor_b_id = counselor_a.id, counselor_b.id
+        counselor_a_headers = auth(access_for(session, counselor_a))
+        counselor_b_headers = auth(access_for(session, counselor_b))
+        admin_headers = auth(access_for(session, admin))
+
+    student_ref = main_module.pseudonym(student_id)
+    assignment = {"counselor_id": counselor_a_id, "student_id": student_id}
+    assert client.put("/api/admin/counselor-assignments", json=assignment, headers=admin_headers).json() == {"assigned": True}
+
+    # An assigned counselor can access the pseudonymous record and actions.
+    listing = client.get("/api/counselor/students", headers=counselor_a_headers)
+    assert listing.status_code == 200
+    assert [row["student_id"] for row in listing.json()] == [student_ref]
+    assert client.get("/api/admin/users", headers=admin_headers).json()[0].keys() >= {
+        "id", "email", "full_name", "role", "is_active",
+    }
+    assert all("password_hash" not in row for row in client.get("/api/admin/users", headers=admin_headers).json())
+    assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 200
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/notes",
+        headers=counselor_a_headers,
+        json={"note": "Authorized review note"},
+    ).status_code == 201
+    assert client.post(
+        f"/api/counselor/predictions/{prediction_id}/review",
+        headers=counselor_a_headers,
+    ).json() == {"reviewed": True}
+    assert client.get(f"/api/counselor/students/{student_ref}/export", headers=counselor_a_headers).status_code == 200
+
+    # A different counselor cannot infer access from numeric IDs or mutate data.
+    assert client.get("/api/counselor/students", headers=counselor_b_headers).json() == []
+    denied_record = client.get(f"/api/counselor/students/{student_ref}", headers=counselor_b_headers)
+    nonexistent_record = client.get(
+        f"/api/counselor/students/{main_module.pseudonym(999999)}",
+        headers=counselor_b_headers,
+    )
+    assert denied_record.status_code == nonexistent_record.status_code == 404
+    assert denied_record.json() == nonexistent_record.json()
+    assert client.get(f"/api/counselor/students/{student_id}", headers=counselor_a_headers).status_code == 404
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/reveal?reason=authorized+review+reason",
+        headers=counselor_b_headers,
+    ).status_code == 404
+    assert client.post(
+        f"/api/counselor/students/{student_ref}/notes",
+        headers=counselor_b_headers,
+        json={"note": "Unauthorized note"},
+    ).status_code == 404
+    assert client.post(
+        f"/api/counselor/predictions/{prediction_id}/review",
+        headers=counselor_b_headers,
+    ).status_code == 404
+    assert client.get(f"/api/counselor/students/{student_ref}/export", headers=counselor_b_headers).status_code == 404
+
+    # Admin credentials authorize assignment administration, not counselor data access.
+    assert client.get("/api/counselor/students", headers=admin_headers).status_code == 403
+    assert client.get(f"/api/counselor/students/{student_ref}", headers=admin_headers).status_code == 403
+    assert client.put("/api/admin/counselor-assignments", json=assignment, headers=counselor_b_headers).status_code == 403
+
+    assert client.delete(
+        f"/api/admin/counselor-assignments/{counselor_a_id}/{student_id}",
+        headers=admin_headers,
+    ).json() == {"assigned": False}
+    assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 404
+    assert client.get("/api/counselor/students", headers=counselor_a_headers).json() == []
+    assert client.put("/api/admin/counselor-assignments", json=assignment, headers=admin_headers).json() == {"assigned": True}
+    assert client.get(f"/api/counselor/students/{student_ref}", headers=counselor_a_headers).status_code == 200
+
+    with client.session_factory() as session:
+        assert session.scalar(select(func.count(CaseNote.id))) == 1
+        audit_actions = set(session.scalars(select(AuditLog.action)).all())
+        assert "grant_counselor_student_access" in audit_actions
+        assert "revoke_counselor_student_access" in audit_actions
+
+
+def test_forged_identity_role_and_owner_fields_are_ignored(client):
+    token = register(client, "forgery-owner@example.com", role="admin")
+    assert client.get("/api/admin/users", headers=auth(token)).status_code == 403
+    assert grant_all(client, auth(token)).status_code == 200
+    other_token = register(client, "forgery-target@example.com")
+    with client.session_factory() as session:
+        owner = session.scalar(select(User).where(User.email == "forgery-owner@example.com"))
+        target = session.scalar(select(User).where(User.email == "forgery-target@example.com"))
+        family_id = session.scalar(select(RefreshToken.family_id).where(RefreshToken.user_id == owner.id))
+        assert owner.role == target.role == "student"
+        forged_role_token = create_access_token(str(owner.id), "admin", family_id)
+
+    forged_journal = client.post(
+        "/api/me/journal",
+        headers=auth(token),
+        json={"content": "Owner-scoped", "user_id": target.id},
+    )
+    assert forged_journal.status_code == 201
+    forged_survey = client.post(
+        "/api/surveys",
+        headers=auth(token),
+        json={"phq9_total": 1, "gad7_total": 2, "phq9_item_9": 0, "user_id": target.id},
+    )
+    assert forged_survey.status_code == 200
+    assert client.get("/api/admin/users", headers=auth(forged_role_token)).status_code == 403
+    assert client.get("/api/me/summary?user_id=2", headers=auth(token)).status_code == 200
+    with client.session_factory() as session:
+        row = session.get(JournalEntry, forged_journal.json()["id"])
+        assert row.user_id != target.id
+        assert row.user_id == session.scalar(select(User.id).where(User.email == "forgery-owner@example.com"))
+        survey = session.get(SurveyResponse, forged_survey.json()["id"])
+        assert survey.user_id == row.user_id
+    assert client.get("/api/me/privacy", headers=auth(other_token)).status_code == 200
+
+
+def test_missing_malformed_and_revoked_authentication_cannot_read_protected_routes(client):
+    assert client.get("/api/me/privacy").status_code == 401
+    assert client.get("/api/counselor/students").status_code == 401
+    assert client.get("/api/admin/users").status_code == 401
+    assert client.get("/api/me/privacy", headers={"Authorization": "Bearer not-a-valid-token"}).status_code == 401
+    mobile = client.post("/api/auth/mobile/register", json={
+        "email": "revoked-access@example.com",
+        "password": "password123",
+        "full_name": "Revoked Session",
+    })
+    assert mobile.status_code == 201
+    result = mobile.json()
+    assert client.post("/api/auth/mobile/logout", json={"refresh_token": result["refresh_token"]}).status_code == 204
+    assert client.get("/api/me/privacy", headers=auth(result["access_token"])).status_code == 401
 
 
 def test_admin_risk_aggregates_exclude_withdrawn_students(client):
@@ -1053,6 +1286,15 @@ def test_delete_my_data_removes_consent_and_records(client):
     headers = auth(token)
     grant_all(client, headers)
     client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}, headers=headers)
+    with client.session_factory() as session:
+        student = session.scalar(select(User).where(User.email == "student@example.com"))
+        counselor = User(email="delete-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor", role="counselor")
+        session.add(counselor)
+        session.flush()
+        assignment = CounselorStudentAssignment(counselor_id=counselor.id, student_id=student.id)
+        session.add(assignment)
+        session.commit()
+        assignment_id = assignment.id
     client.delete("/api/me/data", headers=headers)
     # Account data deletion revokes the active access-token family as well as
     # removing consent and personal records.
@@ -1060,6 +1302,9 @@ def test_delete_my_data_removes_consent_and_records(client):
     relogin = client.post("/api/auth/login", json={"email": "student@example.com", "password": "password123"})
     assert relogin.status_code == 200
     assert client.get("/api/me/summary", headers=auth(relogin.json()["access_token"])).status_code == 403
+    with client.session_factory() as session:
+        assignment = session.get(CounselorStudentAssignment, assignment_id)
+        assert assignment.revoked_at is not None
 
 
 def test_refresh_and_logout_revoke_cookie(client):
