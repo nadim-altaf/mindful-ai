@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
@@ -69,7 +70,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 import structlog
 
 settings = get_settings()
@@ -82,10 +83,76 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Authorization", "Content-Type"],
 )
 logger = structlog.get_logger()
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Report invalid fields without echoing submitted values (which may be sensitive)."""
+    return JSONResponse(status_code=422, content={"detail": "Invalid request payload."})
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized request bodies before endpoint parsing or persistence."""
+
+    max_body_bytes = 1024 * 1024
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body.extend(message.get("body", b""))
+            if len(body) > self.max_body_bytes:
+                response_headers = {
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "no-referrer",
+                    "Cache-Control": "no-store",
+                }
+                if settings.environment.lower() == "production":
+                    response_headers["Strict-Transport-Security"] = "max-age=31536000"
+                request_origin = next(
+                    (value.decode("latin-1") for key, value in scope.get("headers", []) if key.lower() == b"origin"),
+                    None,
+                )
+                if request_origin in settings.allowed_origins:
+                    response_headers.update({
+                        "Access-Control-Allow-Origin": request_origin,
+                        "Access-Control-Allow-Credentials": "true",
+                        "Vary": "Origin",
+                    })
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request body exceeds the 1 MiB limit."},
+                    headers=response_headers,
+                )
+                await response(scope, receive, send)
+                return
+            more_body = message.get("more_body", False)
+
+        replayed = False
+
+        async def replay_body():
+            nonlocal replayed
+            if replayed:
+                return {"type": "http.disconnect"}
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay_body, send)
 
 
 def utc_now() -> datetime:
@@ -104,9 +171,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        if settings.environment.lower() == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
 
 
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 DbUser = Annotated[User, Depends(current_user)]
@@ -524,6 +595,7 @@ def oauth2_token(
 
 
 @app.post("/api/auth/refresh", response_model=RefreshResponse)
+@limiter.limit("10/minute")
 def refresh(request: Request, response: Response, db: Session = Depends(get_db)) -> RefreshResponse:
     raw = request.cookies.get("mindful_refresh")
     if not raw:
@@ -592,7 +664,8 @@ def revoke_refresh_session(db: Session, token: RefreshToken) -> None:
 
 
 @app.post("/api/auth/mobile/refresh", response_model=MobileTokenResponse)
-def mobile_refresh(payload: MobileRefreshRequest, db: Session = Depends(get_db)) -> MobileTokenResponse:
+@limiter.limit("10/minute")
+def mobile_refresh(request: Request, payload: MobileRefreshRequest, db: Session = Depends(get_db)) -> MobileTokenResponse:
     """Rotate a refresh token for native clients without browser cookies."""
     user, refresh_token, family_id = rotate_refresh_token(payload.refresh_token, db)
     return MobileTokenResponse(
@@ -663,7 +736,8 @@ def request_password_reset(request: Request, payload: PasswordResetRequest, db: 
 
 
 @app.post("/api/auth/password-reset/confirm")
-def confirm_password_reset(payload: PasswordResetConfirm, db: Session = Depends(get_db)) -> dict[str, str]:
+@limiter.limit("5/minute")
+def confirm_password_reset(request: Request, payload: PasswordResetConfirm, db: Session = Depends(get_db)) -> dict[str, str]:
     candidate = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_opaque_token(payload.token)))
     if candidate is None:
         raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")

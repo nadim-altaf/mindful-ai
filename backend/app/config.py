@@ -76,6 +76,21 @@ class Settings(BaseSettings):
             raise ValueError("Production PSEUDONYM_SALT must be an explicit strong secret.")
         if self.secret_key == self.pseudonym_salt:
             raise ValueError("Production SECRET_KEY and PSEUDONYM_SALT must be different.")
+        origins = self.allowed_origins
+        if not origins or "*" in origins:
+            raise ValueError("Production CORS_ORIGINS must list explicit trusted origins.")
+        for origin in origins:
+            parsed_origin = urlsplit(origin)
+            if (
+                parsed_origin.scheme != "https"
+                or not parsed_origin.netloc
+                or parsed_origin.username is not None
+                or parsed_origin.password is not None
+                or parsed_origin.path
+                or parsed_origin.query
+                or parsed_origin.fragment
+            ):
+                raise ValueError("Production CORS_ORIGINS must contain HTTPS origins only.")
         if not self.database_url.lower().startswith(("postgresql://", "postgresql+")):
             raise ValueError("Production DATABASE_URL must use PostgreSQL.")
         database_password = unquote(urlsplit(self.database_url).password or "")

@@ -10,6 +10,7 @@ def production_settings(**overrides: str) -> Settings:
         "database_url": "postgresql+psycopg://app:Db-7f4e9d2c-8b6a1w3x@db:5432/mindful_campus",
         "secret_key": "Production-Secret-7f4e9d2c8b6a1w3x5z9q",
         "pseudonym_salt": "Pseudonym-Salt-9q8w7e6r5t4y3u2i1o",
+        "cors_origins": "https://app.mindfulai.edu",
         "_env_file": None,
     }
     values.update(overrides)
@@ -59,6 +60,17 @@ def test_production_accepts_explicit_strong_configuration() -> None:
     settings = production_settings()
     assert settings.environment == "production"
     assert settings.database_url.startswith("postgresql+")
+
+
+@pytest.mark.parametrize("origins", ["*", "", "http://app.mindfulai.edu", "https://app.mindfulai.edu/path"])
+def test_production_rejects_wildcard_or_non_origin_cors_values(origins: str) -> None:
+    with pytest.raises(ValidationError, match="CORS_ORIGINS"):
+        production_settings(cors_origins=origins)
+
+
+def test_production_accepts_multiple_explicit_https_origins() -> None:
+    settings = production_settings(cors_origins="https://app.mindfulai.edu,https://admin.mindfulai.edu")
+    assert settings.allowed_origins == ["https://app.mindfulai.edu", "https://admin.mindfulai.edu"]
 
 
 def test_development_keeps_local_defaults() -> None:

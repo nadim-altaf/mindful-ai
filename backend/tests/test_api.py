@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 from time import sleep
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -352,6 +352,17 @@ def test_password_reset_token_can_be_consumed_only_once_concurrently(tmp_path):
         with sessions() as session:
             try:
                 main_module.confirm_password_reset(
+                    Request({
+                        "type": "http",
+                        "method": "POST",
+                        "scheme": "http",
+                        "server": ("testserver", 80),
+                        "client": ("127.0.0.1", 12345),
+                        "path": "/api/auth/password-reset/confirm",
+                        "root_path": "",
+                        "query_string": b"",
+                        "headers": [],
+                    }),
                     PasswordResetConfirm(token=raw, new_password=password),
                     session,
                 )
@@ -868,8 +879,15 @@ def test_password_reset_emails_token_changes_password_and_revokes_refresh_tokens
 def test_privileged_roles_cannot_be_self_assigned(client):
     student_token = register(client)
     assert client.get("/api/admin/stats", headers=auth(student_token)).status_code == 403
-    admin_token = register(client, "admin@example.com", "admin")
-    assert client.get("/api/admin/stats", headers=auth(admin_token)).status_code == 403
+    attempt = client.post("/api/auth/register", json={
+        "email": "admin@example.com",
+        "password": "password123",
+        "full_name": "Attempted Admin",
+        "role": "admin",
+    })
+    assert attempt.status_code == 422
+    with client.session_factory() as session:
+        assert session.scalar(select(User.id).where(User.email == "admin@example.com")) is None
 
 
 def test_student_data_routes_reject_counselor(client):
@@ -1255,8 +1273,16 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
         assert session.scalar(select(func.count(CounselorStudentAssignment.id))) == 1
 
 
-def test_forged_identity_role_and_owner_fields_are_ignored(client):
-    token = register(client, "forgery-owner@example.com", role="admin")
+def test_forged_identity_role_and_owner_fields_cannot_escalate_or_reassign(client):
+    privileged_attempt = client.post("/api/auth/register", json={
+        "email": "forgery-owner@example.com",
+        "password": "password123",
+        "full_name": "Test User",
+        "role": "admin",
+    })
+    assert privileged_attempt.status_code == 422
+    assert "forgery-owner@example.com" not in privileged_attempt.text
+    token = register(client, "forgery-owner@example.com")
     assert client.get("/api/admin/users", headers=auth(token)).status_code == 403
     assert grant_all(client, auth(token)).status_code == 200
     other_token = register(client, "forgery-target@example.com")
@@ -1288,6 +1314,70 @@ def test_forged_identity_role_and_owner_fields_are_ignored(client):
         survey = session.get(SurveyResponse, forged_survey.json()["id"])
         assert survey.user_id == row.user_id
     assert client.get("/api/me/privacy", headers=auth(other_token)).status_code == 200
+
+
+def test_request_validation_does_not_echo_sensitive_input_and_rejects_oversized_bodies(client):
+    marker = "PRIVATE-WELLBEING-CONTENT-DO-NOT-ECHO"
+    invalid = client.post("/api/auth/register", json={
+        "email": "invalid@example.com",
+        "password": marker,
+        "full_name": "A",
+    })
+    assert invalid.status_code == 422
+    assert marker not in invalid.text
+    assert "input" not in invalid.text
+
+    oversized = client.post(
+        "/api/auth/register",
+        content=b"{" + (b" " * (1024 * 1024)),
+        headers={"Content-Type": "application/json"},
+    )
+    assert oversized.status_code == 413
+    assert "1 MiB" in oversized.json()["detail"]
+
+
+def test_sensitive_auth_routes_are_rate_limited_and_wrong_methods_are_rejected(client):
+    responses = [client.post("/api/auth/login", json={
+        "email": "missing@example.com",
+        "password": "not-the-password",
+    }) for _ in range(11)]
+    assert [response.status_code for response in responses[:10]] == [401] * 10
+    assert responses[10].status_code == 429
+    assert client.post("/api/health").status_code == 405
+
+
+def test_password_reset_confirmation_is_rate_limited(client):
+    responses = [client.post("/api/auth/password-reset/confirm", json={
+        "token": f"invalid-reset-token-{index}",
+        "new_password": "a-new-password-123",
+    }) for index in range(6)]
+    assert [response.status_code for response in responses[:5]] == [400] * 5
+    assert responses[5].status_code == 429
+
+
+def test_cors_security_headers_and_cache_policy(client):
+    allowed = client.options("/api/health", headers={
+        "Origin": "http://localhost:5173",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    })
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "authorization" in allowed.headers["access-control-allow-headers"].lower()
+    assert "POST" in allowed.headers["access-control-allow-methods"]
+
+    denied = client.options("/api/health", headers={
+        "Origin": "https://untrusted.invalid",
+        "Access-Control-Request-Method": "POST",
+    })
+    assert denied.status_code == 400
+    assert "access-control-allow-origin" not in denied.headers
+
+    response = client.get("/api/health")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_missing_malformed_and_revoked_authentication_cannot_read_protected_routes(client):
