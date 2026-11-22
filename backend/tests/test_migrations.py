@@ -22,7 +22,7 @@ def run_migrations(database_url: str) -> None:
             "-m",
             "alembic",
             "-c",
-            "backend\\alembic.ini",
+            str(ROOT / "backend" / "alembic.ini"),
             "upgrade",
             "head",
         ],
