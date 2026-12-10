@@ -165,7 +165,7 @@ fun InsightsScreen(
                         }
                         Spacer(modifier = Modifier.height(Spacing.s))
                         Text(
-                            text = "PHQ-9 Depression Inventory & GAD-7 Anxiety Assessment results are private and used solely to tailor non-clinical suggestions.",
+                            text = "PHQ-9 and GAD-7 are self-reported screening questionnaires. Their scores are not diagnoses or ML-generated predictions.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

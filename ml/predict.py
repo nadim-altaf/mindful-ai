@@ -10,12 +10,14 @@ import numpy as np
 import pandas as pd
 
 from .explain import top_shap_factors
+from .provenance import require_individualized_prediction_approval
 
 TARGETS = ("stress_risk", "anxiety_risk", "depression_risk")
 
 
 def load_models(model_dir: Path = Path("ml/artifacts")) -> dict[str, dict[str, Any]]:
-    """Load the saved artifact for each prediction target."""
+    """Verify governance and integrity before unpickling saved model files."""
+    require_individualized_prediction_approval(model_dir)
     artifacts = {}
     for target in TARGETS:
         path = model_dir / f"{target}.joblib"
@@ -27,14 +29,20 @@ def load_models(model_dir: Path = Path("ml/artifacts")) -> dict[str, dict[str, A
 
 def predict_student(
     student: dict[str, Any],
-    artifacts: dict[str, dict[str, Any]] | None = None,
     model_dir: Path = Path("ml/artifacts"),
 ) -> dict[str, dict[str, Any]]:
     """Return risk level, confidence, and top SHAP factors for each target."""
-    loaded = artifacts or load_models(model_dir)
+    loaded = load_models(model_dir)
+    return _predict_with_artifacts(student, loaded)
+
+
+def _predict_with_artifacts(
+    student: dict[str, Any], artifacts: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Pure inference helper for internal analysis and tests; not a trust boundary."""
     output: dict[str, dict[str, Any]] = {}
     for target in TARGETS:
-        artifact = loaded[target]
+        artifact = artifacts[target]
         frame = pd.DataFrame([student], columns=artifact["feature_names"])
         pipeline = artifact["pipeline"]
         probabilities = pipeline.predict_proba(frame)[0]

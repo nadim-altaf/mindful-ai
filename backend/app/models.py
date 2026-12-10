@@ -94,6 +94,8 @@ class RiskPrediction(Base):
     # Consent event IDs bind this derived result to the exact grants used to
     # generate it. Empty legacy values are intentionally not readable.
     consent_event_ids: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    # Null legacy rows have no verifiable model lineage and stay hidden.
+    model_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     reviewed_by_counselor: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -176,6 +178,7 @@ class ModelRegistry(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=False)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provenance_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class GuardianSettings(Base):

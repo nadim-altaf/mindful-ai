@@ -57,7 +57,7 @@ fun OnboardingScreen(
         listOf(
             OnboardingStep(
                 title = "Understand Your Mind",
-                description = "Track mood, sleep, and academic stress patterns with clinical PHQ-9 and GAD-7 validation without judgment.",
+                description = "Reflect on mood, sleep, and academic stress with optional self-reported wellbeing questionnaires. They are not diagnoses or clinically validated predictions.",
                 icon = Icons.Outlined.SelfImprovement
             ),
             OnboardingStep(

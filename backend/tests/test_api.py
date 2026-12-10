@@ -20,6 +20,7 @@ from backend.app.models import (
     GuardianSettings,
     JournalEntry,
     LifestyleLog,
+    ModelRegistry,
     PasswordResetToken,
     PlannerPreference,
     RefreshToken,
@@ -33,6 +34,27 @@ from backend.app.security import create_access_token, hash_opaque_token, hash_pa
 from backend.app.schemas import PasswordResetConfirm
 import backend.app.main as main_module
 from backend.app.database import Base
+
+TEST_MODEL_VERSION = "model_v1"
+TEST_MODEL_PROVENANCE_HASH = "a" * 64
+
+
+def approved_test_model_status(_path):
+    return {
+        "status": "approved_individual_support",
+        "individualized_predictions_allowed": True,
+        "model_bundle": TEST_MODEL_VERSION,
+        "manifest_sha256": TEST_MODEL_PROVENANCE_HASH,
+    }
+
+
+def active_test_model():
+    return ModelRegistry(
+        version=TEST_MODEL_VERSION,
+        metrics={},
+        active=True,
+        provenance_sha256=TEST_MODEL_PROVENANCE_HASH,
+    )
 
 
 def register(client, email="student@example.com", role="student"):
@@ -129,10 +151,18 @@ def test_swagger_oauth2_form_login_and_protected_endpoint(client):
         },
         headers=headers,
     ).status_code == 200
-    assert client.post("/api/predictions/run", headers=headers).status_code == 200
+    blocked = client.post("/api/predictions/run", headers=headers)
+    assert blocked.status_code == 503
+    assert "provenance" in blocked.json()["detail"] or "demo-only" in blocked.json()["detail"]
     summary = client.get("/api/me/summary", headers=headers)
     assert summary.status_code == 200
-    assert summary.json()["latest_prediction"]["stress_risk"]
+    assert summary.json()["latest_prediction"] is None
+    assert summary.json()["prediction_availability"]["individualized_predictions_allowed"] is False
+    assert summary.json()["latest_self_reported_screening"] == {
+        "phq9_total": 4,
+        "gad7_total": 3,
+        "submitted_at": summary.json()["latest_self_reported_screening"]["submitted_at"],
+    }
     assert summary.json()["changes"]["available"] is False
 
 
@@ -151,13 +181,13 @@ def test_summary_reports_real_changes_after_second_checkin(client):
     }
     assert client.post("/api/surveys", json=survey, headers=headers).status_code == 200
     assert client.post("/api/lifestyle", json=lifestyle, headers=headers).status_code == 200
-    assert client.post("/api/predictions/run", headers=headers).status_code == 200
+    assert client.post("/api/predictions/run", headers=headers).status_code == 503
     survey["phq9_total"] = 10
     lifestyle["sleep_hours"] = 5
     lifestyle["stress_level"] = 5
     assert client.post("/api/surveys", json=survey, headers=headers).status_code == 200
     assert client.post("/api/lifestyle", json=lifestyle, headers=headers).status_code == 200
-    assert client.post("/api/predictions/run", headers=headers).status_code == 200
+    assert client.post("/api/predictions/run", headers=headers).status_code == 503
     summary = client.get("/api/me/summary", headers=headers)
     assert summary.status_code == 200
     changes = summary.json()["changes"]
@@ -503,10 +533,25 @@ def test_prediction_lineage_is_hidden_from_student_and_counselor_after_withdrawa
         "anxiety_risk": {"risk_level": "Low", "confidence": 0.8, "top_factors": []},
         "depression_risk": {"risk_level": "Low", "confidence": 0.8, "top_factors": []},
     })
+    monkeypatch.setattr(main_module, "model_safety_status", approved_test_model_status)
+    with client.session_factory() as session:
+        session.add(active_test_model())
+        session.commit()
     assert client.post("/api/surveys", headers=student_headers, json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}).status_code == 200
     assert client.post("/api/lifestyle", headers=student_headers, json={"sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80, "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2}).status_code == 200
     assert client.post("/api/predictions/run", headers=student_headers).status_code == 200
     assert client.get("/api/me/summary", headers=student_headers).json()["latest_prediction"] is not None
+    with client.session_factory() as session:
+        student_id = session.scalar(select(User.id).where(User.email == "lineage-student@example.com"))
+        saved = session.scalar(select(RiskPrediction).where(RiskPrediction.user_id == student_id))
+        assert saved.model_version == TEST_MODEL_VERSION
+        registered = session.get(ModelRegistry, TEST_MODEL_VERSION)
+        registered.active = False
+        session.commit()
+    assert client.get("/api/me/summary", headers=student_headers).json()["latest_prediction"] is None
+    with client.session_factory() as session:
+        session.get(ModelRegistry, TEST_MODEL_VERSION).active = True
+        session.commit()
     assert client.delete("/api/consent/journal_lifestyle", headers=student_headers).status_code == 200
     assert client.get("/api/me/summary", headers=student_headers).json()["latest_prediction"] is None
     assert client.get("/api/counselor/students", headers=counselor_headers).json() == []
@@ -713,8 +758,34 @@ def test_legacy_prediction_requires_student_consent(client):
     assert client.post("/api/predict", json=payload, headers=headers).status_code == 403
     assert grant_all(client, headers).status_code == 200
     response = client.post("/api/predict", json=payload, headers=headers)
-    assert response.status_code == 200
-    assert response.json()["persisted"] is False
+    assert response.status_code == 503
+    assert "provenance" in response.json()["detail"]
+
+
+def test_unverified_legacy_prediction_records_are_not_returned_to_students(client):
+    headers = auth(register(client, "legacy-model@example.com"))
+    assert grant_all(client, headers).status_code == 200
+    with client.session_factory() as session:
+        user = session.scalar(select(User).where(User.email == "legacy-model@example.com"))
+        grants = main_module.consent_events_by_purpose(session, user.id)
+        session.add(RiskPrediction(
+            user_id=user.id,
+            stress_risk="High",
+            anxiety_risk="Moderate",
+            depression_risk="High",
+            confidence={},
+            top_factors={},
+            consent_event_ids={
+                "wellbeing_assessments": str(grants[main_module.ConsentPurpose.WELLBEING_ASSESSMENTS].id),
+                "journal_lifestyle": str(grants[main_module.ConsentPurpose.JOURNAL_LIFESTYLE].id),
+            },
+        ))
+        session.commit()
+    summary = client.get("/api/me/summary", headers=headers)
+    history = client.get("/api/me/history", headers=headers)
+    assert summary.status_code == history.status_code == 200
+    assert summary.json()["latest_prediction"] is None
+    assert history.json()["predictions"] == []
 
 
 def test_wellbeing_assistant_is_consent_gated_and_safety_bounded(client):
@@ -1138,7 +1209,8 @@ def test_individual_record_view_is_audited(client):
         assert event.actor_id is not None
 
 
-def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inherit_it(client):
+def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inherit_it(client, monkeypatch):
+    monkeypatch.setattr(main_module, "model_safety_status", approved_test_model_status)
     student_headers = auth(register(client, "assigned-student@example.com"))
     assert grant_all(client, student_headers).status_code == 200
     client.post("/api/surveys", json={"phq9_total": 3, "gad7_total": 2, "phq9_item_9": 0}, headers=student_headers)
@@ -1161,7 +1233,8 @@ def test_counselor_access_requires_explicit_assignment_and_admin_does_not_inheri
         counselor_a = User(email="assigned-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor A", role="counselor")
         counselor_b = User(email="unassigned-counselor@example.com", password_hash=hash_password("password123"), full_name="Counselor B", role="counselor")
         admin = User(email="assignment-admin@example.com", password_hash=hash_password("password123"), full_name="Admin", role="admin")
-        session.add_all([prediction, counselor_a, counselor_b, admin])
+        prediction.model_version = TEST_MODEL_VERSION
+        session.add_all([prediction, counselor_a, counselor_b, admin, active_test_model()])
         session.commit()
         session.refresh(prediction)
         session.refresh(counselor_a)
@@ -1396,7 +1469,10 @@ def test_missing_malformed_and_revoked_authentication_cannot_read_protected_rout
     assert client.get("/api/me/privacy", headers=auth(result["access_token"])).status_code == 401
 
 
-def test_admin_risk_aggregates_exclude_withdrawn_students(client):
+def test_admin_risk_aggregates_exclude_withdrawn_students(client, monkeypatch):
+    # This test isolates consent filtering from model governance; the production
+    # deployment remains fail-closed unless its manifest is independently approved.
+    monkeypatch.setattr(main_module, "model_safety_status", approved_test_model_status)
     student_headers = auth(register(client))
     assert grant_all(client, student_headers).status_code == 200
     with client.session_factory() as session:
@@ -1410,7 +1486,9 @@ def test_admin_risk_aggregates_exclude_withdrawn_students(client):
             confidence={},
             top_factors={},
             consent_event_ids={"wellbeing_assessments": str(grants[main_module.ConsentPurpose.WELLBEING_ASSESSMENTS].id), "journal_lifestyle": str(grants[main_module.ConsentPurpose.JOURNAL_LIFESTYLE].id)},
+            model_version=TEST_MODEL_VERSION,
         ))
+        session.add(active_test_model())
         admin = User(email="admin@example.com", full_name="Admin", role="admin", password_hash=hash_password("password123"))
         session.add(admin)
         session.commit()
@@ -1419,6 +1497,43 @@ def test_admin_risk_aggregates_exclude_withdrawn_students(client):
     assert client.get("/api/admin/stats", headers=admin_headers).json()["stress_risk_counts"] == {"Moderate": 1}
     assert client.delete("/api/consent", headers=student_headers).status_code == 200
     assert client.get("/api/admin/stats", headers=admin_headers).json()["stress_risk_counts"] == {}
+
+
+def test_admin_cannot_activate_model_without_verified_provenance(client):
+    with client.session_factory() as session:
+        admin = User(email="model-admin@example.com", password_hash=hash_password("password123"), full_name="Admin", role="admin")
+        session.add_all([admin, ModelRegistry(version="model_v1", metrics={})])
+        session.commit()
+        headers = auth(access_for(session, admin))
+
+    response = client.post("/api/admin/models/model_v1/activate", headers=headers)
+    assert response.status_code == 409
+    assert "provenance" in response.json()["detail"]
+    assert client.post("/api/admin/models/register", headers=headers).status_code == 409
+    with client.session_factory() as session:
+        assert session.get(ModelRegistry, "model_v1").active is False
+
+
+def test_approved_model_registration_binds_and_activates_exact_manifest(client, monkeypatch):
+    monkeypatch.setattr(main_module, "model_safety_status", approved_test_model_status)
+    with client.session_factory() as session:
+        admin = User(email="approved-model-admin@example.com", password_hash=hash_password("password123"), full_name="Admin", role="admin")
+        session.add(admin)
+        session.commit()
+        headers = auth(access_for(session, admin))
+
+    registered = client.post("/api/admin/models/register", headers=headers)
+    assert registered.status_code == 201
+    assert registered.json() == {"version": TEST_MODEL_VERSION, "registered": True, "active": False}
+    with client.session_factory() as session:
+        row = session.get(ModelRegistry, TEST_MODEL_VERSION)
+        assert row.provenance_sha256 == TEST_MODEL_PROVENANCE_HASH
+        assert row.active is False
+
+    activated = client.post(f"/api/admin/models/{TEST_MODEL_VERSION}/activate", headers=headers)
+    assert activated.status_code == 200
+    with client.session_factory() as session:
+        assert session.get(ModelRegistry, TEST_MODEL_VERSION).active is True
 
 
 def test_delete_my_data_removes_consent_and_records(client):
@@ -1457,7 +1572,7 @@ def test_refresh_and_logout_revoke_cookie(client):
     assert client.post("/api/auth/refresh").status_code == 401
 
 
-def test_safety_rule_creates_alert(client):
+def test_unapproved_model_cannot_create_prediction_or_alert(client):
     token = register(client)
     headers = auth(token)
     grant_all(client, headers)
@@ -1467,10 +1582,10 @@ def test_safety_rule_creates_alert(client):
         "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2,
     }, headers=headers)
     prediction = client.post("/api/predictions/run", headers=headers)
-    assert prediction.status_code == 200
-    assert prediction.json()["safety_message"]
+    assert prediction.status_code == 503
     with client.session_factory() as session:
-        assert session.query(__import__("backend.app.models", fromlist=["Alert"]).Alert).count() == 1
+        assert session.query(RiskPrediction).count() == 0
+        assert session.query(Alert).count() == 0
 
 
 def test_device_usage_requires_consent_and_drives_recommendations(client):
