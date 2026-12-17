@@ -47,16 +47,20 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val cloudAccess = ConsentAwareCloudAccess(context, appPreferences)
     private val _state = MutableStateFlow(
         GuardianUiState(
-            mode = GuardianPreferences.mode(context),
+            mode = if (GuardianPreferences.isDataDeletionPending(context)) GuardianMode.OFF else GuardianPreferences.mode(context),
             strictMode = GuardianPreferences.strictMode(context),
             selectedPackages = GuardianPreferences.blockedPackages(context),
-            isLoggedIn = tokenStore.get() != null
+            isLoggedIn = !GuardianPreferences.isDataDeletionPending(context) && tokenStore.get() != null
         )
     )
     val state: StateFlow<GuardianUiState> = _state
 
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
+            if (GuardianPreferences.isDataDeletionPending(context)) {
+                _state.value = _state.value.copy(mode = GuardianMode.OFF, message = "Monitoring is disabled while confirmed deletion cleanup is incomplete.")
+                return@launch
+            }
             if (!hasUsageAccess()) {
                 _state.value = _state.value.copy(message = "Usage access is required before reading app time.")
                 return@launch
@@ -66,6 +70,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setMode(mode: GuardianMode) {
+        if (GuardianPreferences.isDataDeletionPending(context)) {
+            _state.value = _state.value.copy(mode = GuardianMode.OFF, message = "Monitoring is disabled while confirmed deletion cleanup is incomplete.")
+            return
+        }
         GuardianPreferences.setMode(context, mode)
         _state.value = _state.value.copy(mode = mode)
     }
@@ -93,6 +101,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 val response = api.login(LoginRequest(email.trim(), password))
                 if (response.role != "student") {
                     _state.value = _state.value.copy(message = "Only student accounts can connect the Guardian.")
+                    return@launch
+                }
+                if (GuardianPreferences.isDataDeletionPending(context)) {
+                    tokenStore.clear()
+                    _state.value = _state.value.copy(
+                        isLoggedIn = false,
+                        consentActive = false,
+                        message = "Device cleanup from a confirmed deletion is incomplete. Retry cleanup in MINDFUL AI or clear this app's storage in Android Settings."
+                    )
                     return@launch
                 }
                 tokenStore.save(response)
@@ -135,6 +152,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun syncNow() {
         viewModelScope.launch(Dispatchers.IO) {
+            if (GuardianPreferences.isDataDeletionPending(context)) {
+                _state.value = _state.value.copy(
+                    mode = GuardianMode.OFF,
+                    consentActive = false,
+                    syncing = false,
+                    message = "Sync is blocked while confirmed deletion cleanup is incomplete."
+                )
+                return@launch
+            }
             if (tokenStore.get() == null) {
                 _state.value = _state.value.copy(message = "Connect a student account before syncing.")
                 return@launch
@@ -234,6 +260,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun scheduleSync() {
+        if (GuardianPreferences.isDataDeletionPending(context)) return
         val request = PeriodicWorkRequestBuilder<GuardianSyncWorker>(6, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder()

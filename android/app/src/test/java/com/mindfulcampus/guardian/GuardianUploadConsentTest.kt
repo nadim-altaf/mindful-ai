@@ -11,6 +11,9 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,5 +46,41 @@ class GuardianUploadConsentTest {
         assertFalse(access.hasLocalConsent(ConsentPurpose.DEVICE_USAGE))
         assertTrue(storedConsent.value[ConsentPurpose.CLOUD_COMPANION] == true)
         coVerify(exactly = 1) { preferences.setConsentChoices(any()) }
+    }
+
+    @Test fun deletionPendingBlocksGuardianSyncEvenIfStaleConsentIsStillPresent() {
+        assertFalse(GuardianPreferences.mayRunSync(deletionPending = true, deviceUsageConsent = true))
+        assertFalse(GuardianPreferences.mayRunSync(deletionPending = true, deviceUsageConsent = false))
+        assertTrue(GuardianPreferences.mayRunSync(deletionPending = false, deviceUsageConsent = true))
+        assertFalse(GuardianPreferences.mayRunSync(deletionPending = false, deviceUsageConsent = false))
+    }
+
+    @Test fun deletingDataCancelsPeriodicWorkAndAnInFlightGuardianUpload() = runTest {
+        val storedConsent = MutableStateFlow<ConsentChoices>(ConsentPurpose.values().associateWith { true })
+        val preferences = mockk<AppPreferences>()
+        io.mockk.every { preferences.consentChoicesFlow } returns storedConsent
+        coEvery { preferences.deviceUsageConsentGeneration() } returns 0L
+        coEvery { preferences.advanceDeviceUsageConsentGeneration() } returns Unit
+        coEvery { preferences.setConsentChoices(any()) } coAnswers { storedConsent.value = args[0] as ConsentChoices }
+        var periodicWorkCancelled = false
+        val access = object : ConsentAwareCloudAccess(mockk<Context>(relaxed = true), preferences) {
+            override fun cancelGuardianWork() { periodicWorkCancelled = true }
+        }
+        val uploadStarted = CompletableDeferred<Unit>()
+        val upload = launch {
+            withGuardianUploadConsent(access) {
+                uploadStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        uploadStarted.await()
+
+        access.revokeAllLocalConsent()
+        upload.join()
+
+        assertTrue(periodicWorkCancelled)
+        assertTrue(upload.isCancelled)
+        assertFalse(access.hasLocalConsent(ConsentPurpose.DEVICE_USAGE))
+        assertFalse(access.hasLocalConsent(ConsentPurpose.CLOUD_COMPANION))
     }
 }

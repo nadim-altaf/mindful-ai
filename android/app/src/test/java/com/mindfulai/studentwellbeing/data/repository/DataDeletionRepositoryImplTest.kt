@@ -41,4 +41,24 @@ class DataDeletionRepositoryImplTest {
         assertTrue(result is Resource.Error)
         coVerify(exactly = 0) { cleaner.clearAfterServerConfirmation() }
     }
+
+    @Test fun incompleteLocalCleanupIsReturnedAsIncompleteAfterConfirmedServerDeletion() = runBlocking {
+        coEvery { api.deleteMyData() } returns DeleteMyDataResponseDto(deleted = true)
+        coEvery { cleaner.clearAfterServerConfirmation() } returns false
+
+        val result = repository.deleteMyData()
+
+        assertEquals(Resource.Success(DataDeletionResult(localCleanupComplete = false)), result)
+        coVerify(exactly = 1) { cleaner.clearAfterServerConfirmation() }
+    }
+
+    @Test fun cleanupRecoveryRetriesLocallyWithoutRepeatingServerDeletion() = runBlocking {
+        coEvery { cleaner.clearAfterServerConfirmation() } returns true
+
+        val result = repository.retryLocalCleanup()
+
+        assertEquals(Resource.Success(DataDeletionResult(localCleanupComplete = true)), result)
+        coVerify(exactly = 0) { api.deleteMyData() }
+        coVerify(exactly = 1) { cleaner.clearAfterServerConfirmation() }
+    }
 }

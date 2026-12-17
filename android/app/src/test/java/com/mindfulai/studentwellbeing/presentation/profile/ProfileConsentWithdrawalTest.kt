@@ -132,4 +132,38 @@ class ProfileConsentWithdrawalTest {
         assertNull(viewModel.uiState.value.deletionError)
         coVerify(exactly = 1) { deleteMyData() }
     }
+
+    @Test fun confirmedServerDeletionWithPartialDeviceCleanupShowsWarningAndAllowsRecovery() = runTest(dispatcher) {
+        coEvery { deleteMyData() } returns Resource.Success(DataDeletionResult(localCleanupComplete = false))
+        coEvery { deleteMyData.retryLocalCleanup() } returns Resource.Success(DataDeletionResult(localCleanupComplete = true))
+        advanceUntilIdle()
+        var navigated = false
+
+        viewModel.deleteMyData { navigated = true }
+        advanceUntilIdle()
+
+        assertFalse(navigated)
+        assertTrue(viewModel.uiState.value.localDeletionCleanupIncomplete)
+        assertNotNull(viewModel.uiState.value.deletionError)
+
+        viewModel.retryLocalDeletionCleanup { navigated = true }
+        advanceUntilIdle()
+
+        assertTrue(navigated)
+        assertFalse(viewModel.uiState.value.localDeletionCleanupIncomplete)
+        assertNull(viewModel.uiState.value.deletionError)
+    }
+
+    @Test fun failedServerDeletionDoesNotOfferLocalCleanupAsIfDeletionSucceeded() = runTest(dispatcher) {
+        coEvery { deleteMyData() } returns Resource.Error("offline")
+        advanceUntilIdle()
+        var navigated = false
+
+        viewModel.deleteMyData { navigated = true }
+        advanceUntilIdle()
+
+        assertFalse(navigated)
+        assertFalse(viewModel.uiState.value.localDeletionCleanupIncomplete)
+        coVerify(exactly = 0) { deleteMyData.retryLocalCleanup() }
+    }
 }

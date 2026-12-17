@@ -21,11 +21,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
+class GuardianSessionCleaner @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    fun clear() = TokenStore(context).clear()
+}
+
+@Singleton
 class LocalAccountDataCleaner @Inject constructor(
     @ApplicationContext private val context: Context,
     private val cloudAccess: ConsentAwareCloudAccess,
     private val database: AppDatabase,
-    private val tokenDataStore: TokenDataStore
+    private val tokenDataStore: TokenDataStore,
+    private val guardianSessionCleaner: GuardianSessionCleaner
 ) {
     suspend fun clearAfterServerConfirmation(): Boolean {
         var complete = true
@@ -39,12 +47,16 @@ class LocalAccountDataCleaner @Inject constructor(
             }
         }
 
+        // Close the in-process gate and cancel in-flight work before touching stores.
         attempt { cloudAccess.revokeAllLocalConsent() }
+        // Persist a worker gate before any best-effort cleanup. Leave it set if
+        // any cleanup step fails so queued work cannot resume after this screen exits.
+        attempt { GuardianPreferences.markDataDeletionPending(context) }
         attempt { database.deviceUsageDao().deleteAll() }
         attempt { database.recommendationDao().clearAll() }
-        attempt { GuardianPreferences.resetAfterDataDeletion(context) }
-        attempt { TokenStore(context).clear() }
+        attempt { guardianSessionCleaner.clear() }
         attempt { tokenDataStore.clearTokens() }
+        if (complete) attempt { GuardianPreferences.resetAfterDataDeletion(context) }
         return complete
     }
 }
@@ -55,6 +67,18 @@ class DataDeletionRepositoryImpl @Inject constructor(
     private val localCleaner: LocalAccountDataCleaner,
     private val dispatchers: DispatcherProvider
 ) : DataDeletionRepository {
+    override suspend fun retryLocalCleanup(): Resource<DataDeletionResult> = withContext(dispatchers.io) {
+        try {
+            val complete = withContext(NonCancellable) { localCleaner.clearAfterServerConfirmation() }
+            Resource.Success(DataDeletionResult(localCleanupComplete = complete))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppLogger.w("DataDeletionRepository", "Local cleanup retry did not complete after confirmed server deletion.")
+            Resource.Error("Server deletion is complete, but device cleanup is still incomplete. Retry or sign out and clear app storage in Android Settings.", error)
+        }
+    }
+
     override suspend fun deleteMyData(): Resource<DataDeletionResult> = withContext(dispatchers.io) {
         try {
             val response = api.deleteMyData()

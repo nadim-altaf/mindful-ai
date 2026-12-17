@@ -31,6 +31,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,10 @@ fun ProfileScreen(
     val state by viewModel.uiState.collectAsState()
     val privacyStatus = state.privacyStatus
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.localDeletionCleanupIncomplete) {
+        if (state.localDeletionCleanupIncomplete) showDeleteConfirmation = false
+    }
 
     Scaffold(
         topBar = {
@@ -196,6 +201,16 @@ fun ProfileScreen(
                         )
                         state.deletionError?.let { message ->
                             Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (state.localDeletionCleanupIncomplete) {
+                            MindfulOutlinedButton(
+                                text = if (state.isRetryingLocalCleanup) "Retrying device cleanup…" else "Retry device cleanup",
+                                onClick = { viewModel.retryLocalDeletionCleanup(onLogout) },
+                                enabled = !state.isRetryingLocalCleanup
+                            )
+                            TextButton(onClick = onLogout, enabled = !state.isRetryingLocalCleanup) {
+                                Text("Sign out anyway")
+                            }
                         }
                         OutlinedButton(
                             onClick = { showDeleteConfirmation = true },
