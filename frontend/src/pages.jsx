@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAuth } from "./AuthContext";
 import { api, friendlyError } from "./api";
@@ -7,6 +7,13 @@ import { AppShell, Disclaimer, Loading, PageHeading, RiskBadge } from "./compone
 import { advanceSession, formatDuration, GUARDIAN_STORAGE_KEY, localDayKey, startSession, toggleSession } from "./guardian";
 
 const ratingOptions = [0, 1, 2, 3];
+const predictionLevels = new Set(["Low", "Moderate", "High"]);
+function isValidNewPrediction(value) {
+  return value && predictionLevels.has(value.stress_risk) &&
+    predictionLevels.has(value.anxiety_risk) && predictionLevels.has(value.depression_risk) &&
+    value.confidence && typeof value.confidence === "object" &&
+    value.top_factors && typeof value.top_factors === "object";
+}
 const phqQuestions = ["Little interest or pleasure in doing things", "Feeling down, depressed, or hopeless", "Trouble sleeping or sleeping too much", "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself", "Trouble concentrating", "Moving or speaking slowly or feeling restless", "Thoughts that you would be better off dead or hurting yourself"];
 const gadQuestions = ["Feeling nervous, anxious, or on edge", "Not being able to stop or control worrying", "Worrying too much about different things", "Trouble relaxing", "Being so restless it is hard to sit still", "Becoming easily annoyed or irritable", "Feeling afraid as if something awful might happen"];
 
@@ -58,22 +65,128 @@ export function Consent() {
 
 export function Survey() {
   const [step, setStep] = useState(0); const [phq, setPhq] = useState(Array(9).fill(0)); const [gad, setGad] = useState(Array(7).fill(0)); const [life, setLife] = useState({ sleep_hours: 7, social_activity_per_week: 3, attendance_percentage: 85, gpa_trend: "stable", stress_level: 3, year_of_study: 1 }); const [error, setError] = useState(""); const [saving, setSaving] = useState(false); const navigate = useNavigate();
-  const phqTotal = phq.reduce((a, b) => a + b, 0); const safety = phq[8] > 0 || phqTotal >= 20; const questions = step === 0 ? phqQuestions : step === 1 ? gadQuestions : [];
-  async function submit() { setSaving(true); try { const { data: consent } = await api.get("/consent"); const choices = Object.fromEntries(Object.entries(consent.purposes || {}).map(([key, value]) => [key, value.granted])); if (!choices.wellbeing_assessments) { setError("Wellbeing assessment consent is not active. Your answers were not sent. You can choose this purpose in Privacy settings or leave this as a local-only session."); return; } await api.post("/surveys", { phq9_total: phqTotal, gad7_total: gad.reduce((a, b) => a + b, 0), phq9_item_9: phq[8] }); if (choices.journal_lifestyle) await api.post("/lifestyle", life); navigate("/student/summary"); } catch (err) { setError(friendlyError(err)); } finally { setSaving(false); } }
-  return <AppShell><div className="mx-auto w-full max-w-3xl"><PageHeading eyebrow={`STEP ${step + 1} OF 3`} title="Your wellbeing check-in" description="Answer based on how you have felt over the last two weeks. There are no right or wrong answers." /><div className="mb-8 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-teal transition-all" style={{ width: `${((step + 1) / 3) * 100}%` }} /></div>{safety && <Alert tone="rose">You deserve support right now. Please contact your campus counselor or the helpline: {import.meta.env.VITE_HELPLINE || "your local emergency service"}. You do not have to handle difficult feelings alone.</Alert>}{step < 2 ? <div className="card"><h2 className="mb-6 text-xl font-bold">{step === 0 ? "PHQ-9 mood check" : "GAD-7 worry check"}</h2><div className="space-y-5">{questions.map((question, i) => <div key={question}><p className="mb-3 text-sm font-medium">{i + 1}. {question}</p><div className="grid grid-cols-4 gap-2">{ratingOptions.map((value) => <button type="button" key={value} onClick={() => (step === 0 ? setPhq : setGad)((old) => old.map((item, index) => index === i ? value : item))} className={`rounded-xl border px-2 py-3 text-xs ${((step === 0 ? phq : gad)[i] === value) ? "border-teal bg-sky font-semibold" : "border-slate-200 hover:border-teal"}`}>{value === 0 ? "Not at all" : value === 1 ? "Several days" : value === 2 ? "Often" : "Nearly daily"}</button>)}</div></div>)}</div><button className="button-primary mt-8 w-full" onClick={() => setStep(step + 1)}>Continue</button></div> : <LifestyleForm life={life} setLife={setLife} onSubmit={submit} saving={saving} />}{error && <Alert>{error}</Alert>}</div></AppShell>;
+  const [lifestyleConsentAtEntry, setLifestyleConsentAtEntry] = useState(null);
+  useEffect(() => {
+    let active = true;
+    api.get("/consent")
+      .then(({ data }) => { if (active) setLifestyleConsentAtEntry(data.purposes?.journal_lifestyle?.granted === true); })
+      .catch(() => { if (active) setLifestyleConsentAtEntry(false); });
+    return () => { active = false; };
+  }, []);
+  const phqTotal = phq.reduce((a, b) => a + b, 0); const gadTotal = gad.reduce((a, b) => a + b, 0); const safety = phq[8] > 0 || phqTotal >= 20; const questions = step === 0 ? phqQuestions : step === 1 ? gadQuestions : [];
+  async function submit() {
+    setSaving(true);
+    setError("");
+    let assessmentSaved = false;
+    const submission = { saved: false, phq9Total: phqTotal, gad7Total: gadTotal, status: "assessment_only", prediction: null };
+    try {
+      const initialConsent = (await api.get("/consent")).data;
+      if (initialConsent.purposes?.wellbeing_assessments?.granted !== true) {
+        setError("Assessment consent is not active. Your answers were not sent. Review your privacy choices if you want to submit them.");
+        return;
+      }
+
+      await api.post("/surveys", { phq9_total: phqTotal, gad7_total: gadTotal, phq9_item_9: phq[8] });
+      assessmentSaved = true;
+      submission.saved = true;
+
+      let currentConsent;
+      try {
+        currentConsent = (await api.get("/consent")).data;
+      } catch {
+        submission.status = "consent_unavailable";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+
+      const purposes = currentConsent.purposes || {};
+      if (purposes.wellbeing_assessments?.granted !== true) {
+        submission.status = "assessment_withdrawn_before_lifestyle";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+      if (purposes.journal_lifestyle?.granted !== true) {
+        submission.status = initialConsent.purposes?.journal_lifestyle?.granted === true
+          ? "lifestyle_withdrawn"
+          : "lifestyle_not_granted";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+      if (lifestyleConsentAtEntry !== true) {
+        submission.status = "lifestyle_not_collected";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+
+      try {
+        await api.post("/lifestyle", life);
+      } catch (err) {
+        submission.status = err.response?.status === 403 ? "lifestyle_withdrawn" : "lifestyle_unconfirmed";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+
+      // Recheck both purposes immediately before the prediction request; the API enforces them again.
+      try {
+        currentConsent = (await api.get("/consent")).data;
+      } catch {
+        submission.status = "prediction_consent_unavailable";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+      const latestPurposes = currentConsent.purposes || {};
+      if (latestPurposes.wellbeing_assessments?.granted !== true || latestPurposes.journal_lifestyle?.granted !== true) {
+        submission.status = latestPurposes.wellbeing_assessments?.granted !== true
+          ? "assessment_withdrawn"
+          : "prediction_consent_withdrawn";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+
+      try {
+        const { data: prediction } = await api.post("/predictions/run");
+        if (isValidNewPrediction(prediction)) {
+          submission.status = "prediction_generated";
+          submission.prediction = prediction;
+        } else {
+          submission.status = "prediction_unavailable";
+        }
+      } catch (err) {
+        submission.status = err.response?.status === 403
+          ? "prediction_consent_withdrawn"
+          : "prediction_unavailable";
+      }
+      navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+    } catch (err) {
+      if (assessmentSaved) {
+        submission.status = "consent_unavailable";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+      } else {
+        setError(friendlyError(err));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <AppShell><div className="mx-auto w-full max-w-3xl"><PageHeading eyebrow={`STEP ${step + 1} OF 3`} title="Your wellbeing check-in" description="Answer based on how you have felt over the last two weeks. There are no right or wrong answers." /><div className="mb-8 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-teal transition-all" style={{ width: `${((step + 1) / 3) * 100}%` }} /></div>{safety && <Alert tone="rose">You deserve support right now. Please contact your campus counselor or the helpline: {import.meta.env.VITE_HELPLINE || "your local emergency service"}. You do not have to handle difficult feelings alone.</Alert>}{step < 2 ? <div className="card"><h2 className="mb-6 text-xl font-bold">{step === 0 ? "PHQ-9 mood check" : "GAD-7 worry check"}</h2><div className="space-y-5">{questions.map((question, i) => <div key={question}><p className="mb-3 text-sm font-medium">{i + 1}. {question}</p><div className="grid grid-cols-4 gap-2">{ratingOptions.map((value) => <button type="button" key={value} onClick={() => (step === 0 ? setPhq : setGad)((old) => old.map((item, index) => index === i ? value : item))} className={`rounded-xl border px-2 py-3 text-xs ${((step === 0 ? phq : gad)[i] === value) ? "border-teal bg-sky font-semibold" : "border-slate-200 hover:border-teal"}`}>{value === 0 ? "Not at all" : value === 1 ? "Several days" : value === 2 ? "Often" : "Nearly daily"}</button>)}</div></div>)}</div><button className="button-primary mt-8 w-full" onClick={() => setStep(step + 1)}>Continue</button></div> : lifestyleConsentAtEntry === null ? <p className="card" role="status">Checking your saved privacy choice before showing optional routine questions…</p> : lifestyleConsentAtEntry ? <LifestyleForm life={life} setLife={setLife} onSubmit={submit} saving={saving} /> : <div className="card"><h2 className="text-xl font-bold">Assessment-only check-in</h2><p className="mt-2 text-sm leading-6 text-slate-600">Lifestyle questions are hidden because separate lifestyle consent is not active or could not be verified. You can submit your assessment without sharing routine details.</p><button className="button-primary mt-8 w-full" disabled={saving} onClick={submit}>{saving ? "Saving your assessment…" : "Save assessment"}</button></div>}{error && <Alert>{error}</Alert>}</div></AppShell>;
 }
 
 function LifestyleForm({ life, setLife, onSubmit, saving }) { const set = (key, value) => setLife({ ...life, [key]: value }); return <div className="card"><h2 className="text-xl font-bold">A little about your routine</h2><p className="mb-6 mt-2 text-sm text-slate-600">These optional self-reported details support reflection on routines. They are not diagnostic indicators.</p><div className="grid gap-5 sm:grid-cols-2"><Field label="Average sleep hours" type="number" min="0" max="24" value={life.sleep_hours} onChange={(v) => set("sleep_hours", Number(v))} /><Field label="Social activities per week" type="number" min="0" value={life.social_activity_per_week} onChange={(v) => set("social_activity_per_week", Number(v))} /><Field label="Attendance percentage" type="number" min="0" max="100" value={life.attendance_percentage} onChange={(v) => set("attendance_percentage", Number(v))} /><Select label="GPA trend" value={life.gpa_trend} onChange={(v) => set("gpa_trend", v)} options={["improving", "stable", "declining"]} /><Field label="Current stress level (1–5)" type="number" min="1" max="5" value={life.stress_level} onChange={(v) => set("stress_level", Number(v))} /><Field label="Year of study" type="number" min="1" max="10" value={life.year_of_study} onChange={(v) => set("year_of_study", Number(v))} /></div><button disabled={saving} className="button-primary mt-8 w-full" onClick={onSubmit}>{saving ? "Saving your check-in…" : "Complete check-in"}</button></div>; }
 
 export function StudentSummary() {
+  const location = useLocation();
+  const assessmentSubmission = location.state?.assessmentSubmission;
+  const isSubmissionResult = assessmentSubmission?.saved === true;
   const [data, setData] = useState(null);
   const [intelligence, setIntelligence] = useState(null);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (isSubmissionResult) return;
     Promise.all([api.get("/me/summary"), api.get("/me/intelligence")]).then(([summary, insight]) => {
       setData(summary.data); setIntelligence(insight.data);
     }).catch((e) => setError(friendlyError(e)));
-  }, []);
+  }, [isSubmissionResult]);
+  if (isSubmissionResult) return <AssessmentSubmissionResult submission={assessmentSubmission} />;
   if (error) return <AppShell><Alert>{error}</Alert></AppShell>;
   if (!data) return <AppShell><Loading /></AppShell>;
   const p = data.latest_prediction;
@@ -107,6 +220,43 @@ export function StudentSummary() {
   </AppShell>;
 }
 function SummaryCard({ title, level }) { return <div className="card"><p className="text-sm text-slate-500">{title}</p><div className="mt-4 flex items-center justify-between"><span className="text-2xl font-bold">{level}</span><RiskBadge level={level} /></div></div>; }
+
+function AssessmentSubmissionResult({ submission }) {
+  const statusText = {
+    lifestyle_not_granted: "Your assessment was saved. Lifestyle details were not sent, and no new prediction was requested because separate lifestyle permission was not granted.",
+    lifestyle_not_collected: "Your assessment was saved. Routine details were not collected or sent in this check-in, so no prediction was requested.",
+    lifestyle_withdrawn: "Your assessment was saved. Lifestyle permission was no longer active, so those details were not submitted and no new prediction was requested.",
+    lifestyle_unconfirmed: "Your assessment was saved. We could not confirm whether the separate lifestyle submission completed, so no prediction was requested.",
+    assessment_withdrawn_before_lifestyle: "Your assessment was saved while permission was active, but assessment permission is now off. Its scores are hidden; lifestyle details were not submitted and no prediction was requested.",
+    assessment_withdrawn: "Your assessment was saved while permission was active, but assessment permission is now off. Its scores and any prediction are not shown here.",
+    consent_unavailable: "Your assessment was saved. Current permission could not be confirmed, so no lifestyle information or prediction was sent.",
+    prediction_consent_unavailable: "Your assessment and lifestyle details were saved. Current permissions could not be confirmed again, so no prediction was requested.",
+    prediction_consent_withdrawn: "Your assessment and lifestyle details were saved. Required permission is no longer active, so no new prediction was requested.",
+    prediction_unavailable: "Your assessment and lifestyle details were saved. A new prediction was not returned for this submission.",
+    prediction_generated: "Your assessment and lifestyle details were saved. A new model-generated result was returned for this submission.",
+  }[submission.status] || "Your assessment was saved. No new prediction was generated for this submission.";
+  const showScores = !["assessment_withdrawn", "assessment_withdrawn_before_lifestyle"].includes(submission.status);
+  const prediction = submission.status === "prediction_generated" && isValidNewPrediction(submission.prediction)
+    ? submission.prediction
+    : null;
+
+  return <AppShell><div className="mx-auto w-full max-w-3xl">
+    <PageHeading eyebrow="CHECK-IN COMPLETE" title="Your assessment was saved" description="Questionnaire totals are self-reported screening information. They are separate from any model-generated result and are not diagnoses." />
+    <div className="card" role="status">
+      <p className="leading-6 text-slate-700">{statusText}</p>
+      {showScores && <div className="mt-5 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-xl bg-mist p-4"><p className="text-sm text-slate-500">PHQ-9 self-reported total</p><p className="mt-1 text-2xl font-bold">{submission.phq9Total}</p></div>
+        <div className="rounded-xl bg-mist p-4"><p className="text-sm text-slate-500">GAD-7 self-reported total</p><p className="mt-1 text-2xl font-bold">{submission.gad7Total}</p></div>
+      </div>}
+    </div>
+    {prediction && <section className="mt-6" aria-labelledby="new-prediction-heading">
+      <h2 id="new-prediction-heading" className="mb-3 text-xl font-bold">New model-generated indicators for this check-in</h2>
+      <p className="mb-4 text-sm leading-6 text-slate-600">These are non-diagnostic decision-support outputs returned by the authorized prediction service. They are not the questionnaire scores.</p>
+      <div className="grid gap-4 md:grid-cols-3"><SummaryCard title="Stress indicator" level={prediction.stress_risk} /><SummaryCard title="Anxiety indicator" level={prediction.anxiety_risk} /><SummaryCard title="Mood wellbeing indicator" level={prediction.depression_risk} /></div>
+    </section>}
+    <p className="mt-6 text-sm text-slate-600">You can continue at your own pace. No additional permission is required to leave this page.</p>
+  </div></AppShell>;
+}
 
 export function FocusMode() {
   const [state, setState] = useState(() => {
