@@ -238,3 +238,51 @@ def test_valid_signature_cannot_approve_synthetic_or_unknown_provenance(tmp_path
     unknown_status = model_safety_status(unknown_bundle, unknown_key)
     assert unknown_status["status"] == "provenance_unverified"
     assert unknown_status["individualized_predictions_allowed"] is False
+
+
+def test_loader_uses_verified_bytes_after_artifact_and_manifest_replacement(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ml.predict import TARGETS, load_models
+
+    bundle, public_key_path, _ = _signed_approved_bundle(tmp_path)
+    original_artifacts = {
+        target: (bundle / f"{target}.joblib").read_bytes() for target in TARGETS
+    }
+    calls: list[bytes] = []
+
+    def replace_files_then_read(stream):
+        if not calls:
+            (bundle / "stress_risk.joblib").write_bytes(b"replacement after verification")
+            (bundle / "provenance.json").write_text("{}", encoding="utf-8")
+        contents = stream.read()
+        calls.append(contents)
+        return {"verified_bytes": contents}
+
+    monkeypatch.setattr("ml.predict.joblib.load", replace_files_then_read)
+    loaded = load_models(bundle, public_key_path)
+
+    assert calls == [original_artifacts[target] for target in TARGETS]
+    assert loaded["stress_risk"]["verified_bytes"] == original_artifacts["stress_risk"]
+
+
+def test_all_artifacts_are_verified_before_any_unpickle(tmp_path: Path, monkeypatch) -> None:
+    from ml.predict import load_models
+
+    bundle, public_key_path, _ = _signed_approved_bundle(tmp_path)
+    (bundle / "depression_risk.joblib").write_bytes(b"tampered after signing")
+    unpickle_called = False
+
+    def forbidden_load(_stream):
+        nonlocal unpickle_called
+        unpickle_called = True
+        raise AssertionError("No artifact should be unpickled if any digest fails")
+
+    monkeypatch.setattr("ml.predict.joblib.load", forbidden_load)
+    try:
+        load_models(bundle, public_key_path)
+    except ModelProvenanceError:
+        pass
+    else:
+        raise AssertionError("Altered artifacts must fail closed")
+    assert unpickle_called is False
