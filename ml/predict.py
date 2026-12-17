@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .explain import top_shap_factors
-from .provenance import require_individualized_prediction_approval
+from .provenance import load_approved_model_snapshot
 
 TARGETS = ("stress_risk", "anxiety_risk", "depression_risk")
 
@@ -19,14 +20,12 @@ def load_models(
     model_dir: Path = Path("ml/artifacts"),
     public_key_path: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Verify governance and integrity before unpickling saved model files."""
-    require_individualized_prediction_approval(model_dir, public_key_path)
+    """Verify one byte snapshot, then unpickle only those verified bytes."""
+    snapshot = load_approved_model_snapshot(model_dir, public_key_path)
     artifacts = {}
     for target in TARGETS:
-        path = model_dir / f"{target}.joblib"
-        if not path.exists():
-            raise FileNotFoundError(f"Missing trained model: {path}")
-        artifacts[target] = joblib.load(path)
+        artifact_name = f"{target}.joblib"
+        artifacts[target] = joblib.load(BytesIO(snapshot.artifact_bytes[artifact_name]))
     return artifacts
 
 

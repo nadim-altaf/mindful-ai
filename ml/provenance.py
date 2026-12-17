@@ -11,6 +11,7 @@ import base64
 import binascii
 import json
 from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,15 @@ APPROVED_INTENDED_USE = "individualized_student_wellbeing_support"
 
 class ModelProvenanceError(RuntimeError):
     """Raised when model provenance is missing, invalid, or not approved."""
+
+
+@dataclass(frozen=True)
+class VerifiedModelSnapshot:
+    """One manifest and the exact artifact bytes whose digests it authorizes."""
+
+    status: dict[str, Any]
+    manifest_bytes: bytes
+    artifact_bytes: dict[str, bytes]
 
 
 def sha256_file(path: Path) -> str:
@@ -113,15 +123,27 @@ def write_provenance(
     return manifest
 
 
-def _manifest_status(model_dir: Path, public_key_path: Path | str | None) -> dict[str, Any]:
-    path = model_dir / MANIFEST_NAME
-    if not path.is_file():
-        return {
-            "status": "provenance_unverified",
+def _unverified_snapshot(
+    status: str = "provenance_unverified",
+    model_bundle: str | None = None,
+    manifest_sha256: str | None = None,
+) -> VerifiedModelSnapshot:
+    return VerifiedModelSnapshot(
+        status={
+            "status": status,
             "individualized_predictions_allowed": False,
-            "model_bundle": None,
-            "manifest_sha256": None,
-        }
+            "model_bundle": model_bundle,
+            "manifest_sha256": manifest_sha256,
+        },
+        manifest_bytes=b"",
+        artifact_bytes={},
+    )
+
+
+def _inspect_model_snapshot(
+    model_dir: Path, public_key_path: Path | str | None
+) -> VerifiedModelSnapshot:
+    path = model_dir / MANIFEST_NAME
     try:
         manifest_bytes = path.read_bytes()
         manifest = json.loads(manifest_bytes.decode("utf-8"))
@@ -139,12 +161,16 @@ def _manifest_status(model_dir: Path, public_key_path: Path | str | None) -> dic
         artifact_hashes = manifest.get("artifacts_sha256")
         if not isinstance(artifact_hashes, dict):
             raise ValueError("Artifact hashes are missing")
+        artifacts: dict[str, bytes] = {}
         for target in TARGETS:
             name = f"{target}.joblib"
-            artifact = model_dir / name
             expected = artifact_hashes.get(name)
-            if not artifact.is_file() or not isinstance(expected, str) or sha256_file(artifact) != expected:
+            if not isinstance(expected, str):
                 raise ValueError("Artifact integrity check failed")
+            artifact_bytes = (model_dir / name).read_bytes()
+            if hashlib.sha256(artifact_bytes).hexdigest() != expected:
+                raise ValueError("Artifact integrity check failed")
+            artifacts[name] = artifact_bytes
 
         approval = manifest.get("governance_approval")
         source_approved = (
@@ -175,45 +201,44 @@ def _manifest_status(model_dir: Path, public_key_path: Path | str | None) -> dic
             reviewed_at = datetime.fromisoformat(approval["reviewed_at"].replace("Z", "+00:00"))
             if reviewed_at.tzinfo is None:
                 raise ValueError("Governance approval timestamp must include a timezone")
-            return {
-                "status": "approved_individual_support",
-                "individualized_predictions_allowed": True,
-                "model_bundle": model_bundle,
-                "manifest_sha256": manifest_sha256,
-            }
+            return VerifiedModelSnapshot(
+                status={
+                    "status": "approved_individual_support",
+                    "individualized_predictions_allowed": True,
+                    "model_bundle": model_bundle,
+                    "manifest_sha256": manifest_sha256,
+                },
+                manifest_bytes=manifest_bytes,
+                artifact_bytes=artifacts,
+            )
 
         if training.get("source_type") == "synthetic_generated" or manifest.get("use_restriction") == "research_demo_only":
-            return {
-                "status": "research_demo_only",
-                "individualized_predictions_allowed": False,
-                "model_bundle": model_bundle,
-                "manifest_sha256": manifest_sha256,
-            }
-        return {
-            "status": "provenance_unverified",
-            "individualized_predictions_allowed": False,
-            "model_bundle": model_bundle,
-            "manifest_sha256": manifest_sha256,
-        }
-    except (OSError, ValueError, TypeError, json.JSONDecodeError, KeyError):
-        return {
-            "status": "provenance_unverified",
-            "individualized_predictions_allowed": False,
-            "model_bundle": None,
-            "manifest_sha256": None,
-        }
+            return _unverified_snapshot("research_demo_only", model_bundle, manifest_sha256)
+        return _unverified_snapshot("provenance_unverified", model_bundle, manifest_sha256)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, KeyError, UnicodeError):
+        return _unverified_snapshot()
 
 
 def model_safety_status(
     model_dir: Path, public_key_path: Path | str | None = None
 ) -> dict[str, Any]:
     """Return safe UI/API status; any unverifiable state is unavailable."""
-    return _manifest_status(Path(model_dir), public_key_path)
+    return _inspect_model_snapshot(Path(model_dir), public_key_path).status
+
+
+def load_approved_model_snapshot(
+    model_dir: Path, public_key_path: Path | str | None = None
+) -> VerifiedModelSnapshot:
+    """Return approved manifest/artifact bytes from one verification snapshot."""
+    snapshot = _inspect_model_snapshot(Path(model_dir), public_key_path)
+    if not snapshot.status["individualized_predictions_allowed"]:
+        raise ModelProvenanceError(snapshot.status["status"])
+    if set(snapshot.artifact_bytes) != {f"{target}.joblib" for target in TARGETS}:
+        raise ModelProvenanceError("provenance_unverified")
+    return snapshot
 
 
 def require_individualized_prediction_approval(
     model_dir: Path, public_key_path: Path | str | None = None
 ) -> None:
-    status = model_safety_status(model_dir, public_key_path)
-    if not status["individualized_predictions_allowed"]:
-        raise ModelProvenanceError(status["status"])
+    load_approved_model_snapshot(model_dir, public_key_path)
