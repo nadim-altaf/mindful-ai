@@ -64,7 +64,7 @@ from .security import (
     verify_unknown_user_password,
 )
 from ml.intelligence import analyze_wellbeing
-from ml.provenance import ModelProvenanceError, model_safety_status
+from ml.provenance import ModelProvenanceError, model_safety_status as verify_model_safety_status
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -74,6 +74,14 @@ from starlette.responses import JSONResponse, StreamingResponse
 import structlog
 
 settings = get_settings()
+
+
+def model_safety_status(model_dir: Path) -> dict:
+    """Check model governance against the deployment-configured trust anchor."""
+    key_path = settings.model_governance_public_key_path
+    return verify_model_safety_status(model_dir, Path(key_path) if key_path else None)
+
+
 app = FastAPI(title="Mindful Campus API", version="1.0.0", description="Decision-support only; not a clinical assessment service.")
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
 app.state.limiter = limiter
@@ -902,7 +910,13 @@ def latest_inputs(db: Session, user_id: int) -> dict:
 def run_ml(inputs: dict) -> dict:
     try:
         from ml.predict import predict_student
-        return predict_student(inputs, model_dir=Path(settings.model_dir))
+        return predict_student(
+            inputs,
+            model_dir=Path(settings.model_dir),
+            public_key_path=Path(settings.model_governance_public_key_path)
+            if settings.model_governance_public_key_path
+            else None,
+        )
     except ModelProvenanceError as exc:
         status = model_safety_status(Path(settings.model_dir))["status"]
         if status == "research_demo_only":

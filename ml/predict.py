@@ -15,9 +15,12 @@ from .provenance import require_individualized_prediction_approval
 TARGETS = ("stress_risk", "anxiety_risk", "depression_risk")
 
 
-def load_models(model_dir: Path = Path("ml/artifacts")) -> dict[str, dict[str, Any]]:
+def load_models(
+    model_dir: Path = Path("ml/artifacts"),
+    public_key_path: Path | None = None,
+) -> dict[str, dict[str, Any]]:
     """Verify governance and integrity before unpickling saved model files."""
-    require_individualized_prediction_approval(model_dir)
+    require_individualized_prediction_approval(model_dir, public_key_path)
     artifacts = {}
     for target in TARGETS:
         path = model_dir / f"{target}.joblib"
@@ -30,9 +33,10 @@ def load_models(model_dir: Path = Path("ml/artifacts")) -> dict[str, dict[str, A
 def predict_student(
     student: dict[str, Any],
     model_dir: Path = Path("ml/artifacts"),
+    public_key_path: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return risk level, confidence, and top SHAP factors for each target."""
-    loaded = load_models(model_dir)
+    loaded = load_models(model_dir, public_key_path)
     return _predict_with_artifacts(student, loaded)
 
 

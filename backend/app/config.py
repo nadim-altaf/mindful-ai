@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080"
     pseudonym_salt: str = ""
     model_dir: str = "ml/artifacts"
+    model_governance_public_key_path: str = ""
     safety_helpline: str = "Contact your campus counselor or local emergency services."
     consent_version: str = "2026-01"
     refresh_token_days: int = 7

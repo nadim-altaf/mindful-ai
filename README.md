@@ -181,7 +181,17 @@ $env:PSEUDONYM_SALT = [Convert]::ToBase64String([Security.Cryptography.RandomNum
 Use an approved secret manager or deployment secret store rather than
 committing these values to `.env`, source control, logs, or documentation.
 
-2. Install local dependencies and create the model artifacts before building the image:
+Individualized model outputs are disabled unless the provenance manifest has
+an Ed25519 governance attestation verified with a trusted public key configured
+outside `MODEL_DIR`. Set `MODEL_GOVERNANCE_PUBLIC_KEY_PATH` to the deployment
+managed PEM public-key file. The key must not be stored beside model artifacts;
+missing keys, unsigned manifests, invalid signatures, changed data/artifact
+digests, or mismatched model versions keep predictions disabled. Keep the
+corresponding private signing key offline with the governance authority and
+never place it in the application, model bundle, or repository. Synthetic
+training and demo seed data cannot be approved for individualized predictions.
+
+2. Install local dependencies and create development model artifacts before building the image. The generated synthetic models remain research/demo-only and do not enable individualized output:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt

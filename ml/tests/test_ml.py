@@ -1,10 +1,20 @@
+import base64
+import json
 from pathlib import Path
 
 import pandas as pd
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ml.generate_synthetic_data import FEATURE_COLUMNS, generate_dataset
 from ml.predict import _predict_with_artifacts, load_models
-from ml.provenance import ModelProvenanceError, model_safety_status, require_individualized_prediction_approval, write_provenance
+from ml.provenance import (
+    ModelProvenanceError,
+    governance_signature_payload,
+    model_safety_status,
+    require_individualized_prediction_approval,
+    write_provenance,
+)
 from ml.train import build_preprocessor, build_pipeline, make_models
 
 
@@ -122,19 +132,109 @@ def test_missing_and_unverifiable_provenance_fail_closed(tmp_path: Path, monkeyp
         raise AssertionError("Unverified model artifacts must not be loaded")
 
 
-def test_external_data_requires_explicit_governance_approval(tmp_path: Path) -> None:
-    import json
+def _signed_approved_bundle(
+    tmp_path: Path, source_type: str = "consented_real_data"
+) -> tuple[Path, Path, dict]:
+    bundle = tmp_path / "models"
+    manifest = _write_dummy_bundle(bundle, source_type=source_type)
+    manifest["training_data"]["label_source"] = (
+        "rule_derived" if source_type == "synthetic_generated" else "qualified_human_review"
+    )
+    manifest["use_restriction"] = "approved_individual_support"
+    manifest["individualized_predictions_allowed"] = True
+    manifest["model_bundle"] = "approved_model_v2"
+    manifest["governance_approval"] = {
+        "approved_for_individualized_use": True,
+        "review_id": "GOV-TEST-2026-001",
+        "approval_record_id": "record-001",
+        "reviewed_by": "Independent Governance Reviewer",
+        "reviewed_at": "2026-01-01T00:00:00Z",
+        "intended_use": "individualized_student_wellbeing_support",
+    }
+    private_key = Ed25519PrivateKey.generate()
+    public_key_path = tmp_path / "trusted-keys" / "governance-ed25519.pem"
+    public_key_path.parent.mkdir()
+    public_key_path.write_bytes(private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ))
+    manifest["governance_signature"] = {
+        "algorithm": "Ed25519",
+        "signature_b64": base64.b64encode(private_key.sign(governance_signature_payload(manifest))).decode("ascii"),
+    }
+    (bundle / "provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return bundle, public_key_path, manifest
 
-    bundle = tmp_path / "approved"
+
+def test_external_data_requires_a_valid_trusted_governance_signature(tmp_path: Path) -> None:
+    bundle, public_key_path, _ = _signed_approved_bundle(tmp_path)
+    status = model_safety_status(bundle, public_key_path)
+    assert status["status"] == "approved_individual_support"
+    assert status["individualized_predictions_allowed"] is True
+    assert status["model_bundle"] == "approved_model_v2"
+
+
+def test_forged_json_approval_fields_without_signature_fail_closed(tmp_path: Path) -> None:
+    bundle = tmp_path / "forged"
     manifest = _write_dummy_bundle(bundle, source_type="consented_real_data")
     manifest["training_data"]["label_source"] = "qualified_human_review"
     manifest["use_restriction"] = "approved_individual_support"
     manifest["individualized_predictions_allowed"] = True
     manifest["governance_approval"] = {
         "approved_for_individualized_use": True,
-        "review_id": "TEST-ONLY",
-        "reviewed_by": "test fixture",
+        "review_id": "FORGED",
+        "approval_record_id": "forged-record",
+        "reviewed_by": "Claimed Reviewer",
         "reviewed_at": "2026-01-01T00:00:00Z",
+        "intended_use": "individualized_student_wellbeing_support",
     }
     (bundle / "provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
-    assert model_safety_status(bundle)["individualized_predictions_allowed"] is True
+    key_path = tmp_path / "missing-trust-anchor.pem"
+    key_path.write_text("missing", encoding="utf-8")
+    assert model_safety_status(bundle, key_path)["individualized_predictions_allowed"] is False
+
+
+def test_invalid_signature_and_missing_trusted_key_fail_closed(tmp_path: Path) -> None:
+    bundle, public_key_path, manifest = _signed_approved_bundle(tmp_path)
+    assert model_safety_status(bundle)["individualized_predictions_allowed"] is False
+
+    other_key = Ed25519PrivateKey.generate()
+    manifest["governance_signature"]["signature_b64"] = base64.b64encode(
+        other_key.sign(governance_signature_payload(manifest))
+    ).decode("ascii")
+    (bundle / "provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert model_safety_status(bundle, public_key_path)["individualized_predictions_allowed"] is False
+
+
+def test_approval_signature_is_bound_to_model_version_and_artifact_hashes(tmp_path: Path) -> None:
+    bundle, public_key_path, manifest = _signed_approved_bundle(tmp_path)
+    manifest["model_bundle"] = "different_model_version"
+    (bundle / "provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert model_safety_status(bundle, public_key_path)["individualized_predictions_allowed"] is False
+
+    bundle, public_key_path, _ = _signed_approved_bundle(tmp_path / "altered")
+    (bundle / "anxiety_risk.joblib").write_bytes(b"modified model artifact")
+    assert model_safety_status(bundle, public_key_path)["individualized_predictions_allowed"] is False
+
+
+def test_trusted_key_inside_model_artifact_directory_is_rejected(tmp_path: Path) -> None:
+    bundle, _, manifest = _signed_approved_bundle(tmp_path)
+    internal_key = bundle / "untrusted-public-key.pem"
+    internal_key.write_text("not trusted", encoding="utf-8")
+    assert model_safety_status(bundle, internal_key)["individualized_predictions_allowed"] is False
+
+
+def test_valid_signature_cannot_approve_synthetic_or_unknown_provenance(tmp_path: Path) -> None:
+    synthetic_bundle, synthetic_key, _ = _signed_approved_bundle(
+        tmp_path / "synthetic", source_type="synthetic_generated"
+    )
+    synthetic_status = model_safety_status(synthetic_bundle, synthetic_key)
+    assert synthetic_status["status"] == "research_demo_only"
+    assert synthetic_status["individualized_predictions_allowed"] is False
+
+    unknown_bundle, unknown_key, _ = _signed_approved_bundle(
+        tmp_path / "unknown", source_type="unknown_legacy_source"
+    )
+    unknown_status = model_safety_status(unknown_bundle, unknown_key)
+    assert unknown_status["status"] == "provenance_unverified"
+    assert unknown_status["individualized_predictions_allowed"] is False
