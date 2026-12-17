@@ -19,7 +19,10 @@ class GuardianSyncWorker(
     override suspend fun doWork(): Result {
         val appPreferences = AppPreferences(applicationContext)
         val cloudAccess = ConsentAwareCloudAccess(applicationContext, appPreferences)
-        if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) return Result.success()
+        if (!GuardianPreferences.mayRunSync(
+                GuardianPreferences.isDataDeletionPending(applicationContext),
+                cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
+            )) return Result.success()
         val tokenStore = TokenStore(applicationContext)
         if (tokenStore.get() == null) return Result.success()
 

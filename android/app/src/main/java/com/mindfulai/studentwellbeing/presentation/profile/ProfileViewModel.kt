@@ -38,7 +38,9 @@ data class ProfileUiState(
     val pendingPurpose: ConsentPurpose? = null,
     val pendingDesiredState: Boolean? = null,
     val isDeletingData: Boolean = false,
-    val deletionError: String? = null
+    val deletionError: String? = null,
+    val localDeletionCleanupIncomplete: Boolean = false,
+    val isRetryingLocalCleanup: Boolean = false
 )
 
 @HiltViewModel
@@ -196,8 +198,18 @@ class ProfileViewModel @Inject constructor(
             _uiState.update { it.copy(isDeletingData = true, deletionError = null) }
             when (val result = deleteMyDataUseCase()) {
                 is Resource.Success -> {
-                    _uiState.update { it.copy(isDeletingData = false) }
-                    onDeleted()
+                    if (result.data.localCleanupComplete) {
+                        _uiState.update { it.copy(isDeletingData = false, deletionError = null, localDeletionCleanupIncomplete = false) }
+                        onDeleted()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isDeletingData = false,
+                                localDeletionCleanupIncomplete = true,
+                                deletionError = "The server confirmed deletion, but some data or session cleanup on this device did not complete. The server will reject further uploads because consent was removed. Guardian work may remain scheduled if device cleanup failed. Retry cleanup, or sign out and clear MINDFUL AI app storage in Android Settings."
+                            )
+                        }
+                    }
                 }
                 is Resource.Error -> _uiState.update {
                     it.copy(
@@ -211,6 +223,37 @@ class ProfileViewModel @Inject constructor(
                         deletionError = "Deletion has not been confirmed. Your local data and session were kept. Retry when ready."
                     )
                 }
+            }
+        }
+    }
+
+    fun retryLocalDeletionCleanup(onDeleted: () -> Unit) {
+        if (_uiState.value.isRetryingLocalCleanup) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRetryingLocalCleanup = true, deletionError = null) }
+            when (val result = deleteMyDataUseCase.retryLocalCleanup()) {
+                is Resource.Success -> {
+                    if (result.data.localCleanupComplete) {
+                        _uiState.update { it.copy(isRetryingLocalCleanup = false, localDeletionCleanupIncomplete = false, deletionError = null) }
+                        onDeleted()
+                    } else {
+                        _uiState.update { it.copy(
+                            isRetryingLocalCleanup = false,
+                            localDeletionCleanupIncomplete = true,
+                            deletionError = "Server deletion is complete, but device cleanup is still incomplete. The server will reject uploads; Guardian work may remain scheduled. Retry again or sign out and clear app storage in Android Settings."
+                        ) }
+                    }
+                }
+                is Resource.Error -> _uiState.update { it.copy(
+                    isRetryingLocalCleanup = false,
+                    localDeletionCleanupIncomplete = true,
+                    deletionError = result.message
+                ) }
+                is Resource.Loading -> _uiState.update { it.copy(
+                    isRetryingLocalCleanup = false,
+                    localDeletionCleanupIncomplete = true,
+                    deletionError = "Local cleanup remains incomplete. Retry when ready."
+                ) }
             }
         }
     }

@@ -7,6 +7,7 @@ object GuardianPreferences {
     private const val BLOCKED = "blocked_packages"
     private const val ACTIVE_MODE = "active_mode"
     private const val STRICT = "strict_mode"
+    private const val DELETION_PENDING = "data_deletion_pending"
     private const val LIMIT_PREFIX = "limit_"
 
     fun setBlockedPackages(context: Context, packages: Set<String>) {
@@ -47,8 +48,24 @@ object GuardianPreferences {
             .getInt(LIMIT_PREFIX + packageName, 60)
 
     fun resetAfterDataDeletion(context: Context) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
+        check(context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().commit()) {
+            "Could not persist Guardian preference cleanup."
+        }
     }
+
+    fun markDataDeletionPending(context: Context) {
+        check(context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean(DELETION_PENDING, true).commit()) {
+            "Could not persist the local data-deletion safety gate."
+        }
+    }
+
+    fun isDataDeletionPending(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(DELETION_PENDING, false)
+
+    internal fun mayRunSync(deletionPending: Boolean, deviceUsageConsent: Boolean): Boolean =
+        !deletionPending && deviceUsageConsent
 }
 
 enum class GuardianMode { OFF, FOCUS, STUDY, SLEEP, DETOX }

@@ -5,4 +5,5 @@ import com.mindfulai.studentwellbeing.domain.model.DataDeletionResult
 
 interface DataDeletionRepository {
     suspend fun deleteMyData(): Resource<DataDeletionResult>
+    suspend fun retryLocalCleanup(): Resource<DataDeletionResult>
 }

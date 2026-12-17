@@ -9,4 +9,5 @@ class DeleteMyDataUseCase @Inject constructor(
     private val repository: DataDeletionRepository
 ) {
     suspend operator fun invoke(): Resource<DataDeletionResult> = repository.deleteMyData()
+    suspend fun retryLocalCleanup(): Resource<DataDeletionResult> = repository.retryLocalCleanup()
 }
