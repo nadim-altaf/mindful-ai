@@ -8,6 +8,8 @@ import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import com.mindfulai.studentwellbeing.domain.model.PurposeConsentStatus
 import com.mindfulai.studentwellbeing.domain.model.ConsentChoices
 import com.mindfulai.studentwellbeing.domain.repository.AuthRepository
+import com.mindfulai.studentwellbeing.domain.model.DataDeletionResult
+import com.mindfulai.studentwellbeing.domain.usecase.DeleteMyDataUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.LogoutUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.UpdateConsentPurposeUseCase
@@ -42,6 +44,7 @@ class ProfileConsentWithdrawalTest {
     private lateinit var withdraw: WithdrawConsentUseCase
     private lateinit var preferences: AppPreferences
     private lateinit var cloudAccess: ConsentAwareCloudAccess
+    private lateinit var deleteMyData: DeleteMyDataUseCase
     private lateinit var viewModel: ProfileViewModel
 
     @Before fun setUp() {
@@ -53,6 +56,7 @@ class ProfileConsentWithdrawalTest {
         withdraw = mockk()
         preferences = mockk()
         cloudAccess = mockk(relaxed = true)
+        deleteMyData = mockk()
         every { auth.userEmail } returns flowOf("student@example.edu")
         every { auth.userRole } returns flowOf("student")
         val allChoices: ConsentChoices = ConsentPurpose.values().associateWith { true }
@@ -60,7 +64,7 @@ class ProfileConsentWithdrawalTest {
         coEvery { preferences.setConsentChoices(any()) } returns Unit
         val allStatuses = allChoices.mapValues { PurposeConsentStatus(granted = true, explicitlySet = true) }
         coEvery { checkConsent() } returns Resource.Success(PrivacyConsent(consentActive = true, purposes = allStatuses))
-        viewModel = ProfileViewModel(auth, checkConsent, updatePurpose, logout, withdraw, preferences, cloudAccess)
+        viewModel = ProfileViewModel(auth, checkConsent, updatePurpose, logout, withdraw, preferences, cloudAccess, deleteMyData)
     }
 
     @After fun tearDown() = Dispatchers.resetMain()
@@ -100,5 +104,32 @@ class ProfileConsentWithdrawalTest {
         assertFalse(viewModel.uiState.value.privacyStatus!!.purposes[ConsentPurpose.WELLBEING_ASSESSMENTS]?.granted == true)
         assertFalse(viewModel.uiState.value.localChoices[ConsentPurpose.WELLBEING_ASSESSMENTS] == true)
         coVerify(exactly = 2) { withdraw(ConsentPurpose.WELLBEING_ASSESSMENTS) }
+    }
+
+    @Test fun dataDeletionFailureKeepsSessionAndDoesNotNavigateAway() = runTest(dispatcher) {
+        coEvery { deleteMyData() } returns Resource.Error("offline")
+        advanceUntilIdle()
+        var navigated = false
+
+        viewModel.deleteMyData { navigated = true }
+        advanceUntilIdle()
+
+        assertFalse(navigated)
+        assertFalse(viewModel.uiState.value.isDeletingData)
+        assertNotNull(viewModel.uiState.value.deletionError)
+    }
+
+    @Test fun onlyConfirmedDeletionCompletesAndNavigates() = runTest(dispatcher) {
+        coEvery { deleteMyData() } returns Resource.Success(DataDeletionResult(localCleanupComplete = true))
+        advanceUntilIdle()
+        var navigated = false
+
+        viewModel.deleteMyData { navigated = true }
+        advanceUntilIdle()
+
+        assertTrue(navigated)
+        assertFalse(viewModel.uiState.value.isDeletingData)
+        assertNull(viewModel.uiState.value.deletionError)
+        coVerify(exactly = 1) { deleteMyData() }
     }
 }

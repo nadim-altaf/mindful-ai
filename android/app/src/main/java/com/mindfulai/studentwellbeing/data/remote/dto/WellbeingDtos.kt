@@ -27,6 +27,11 @@ data class PrivacyResponseDto(
     val controls: List<String> = emptyList()
 )
 
+@kotlinx.serialization.Serializable
+data class DeleteMyDataResponseDto(
+    @SerialName("deleted") val deleted: Boolean
+)
+
 @Serializable
 data class ConsentPurposeStatusDto(
     val granted: Boolean = false,

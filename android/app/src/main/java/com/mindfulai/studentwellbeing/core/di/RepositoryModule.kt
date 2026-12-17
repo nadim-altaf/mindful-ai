@@ -1,9 +1,11 @@
 package com.mindfulai.studentwellbeing.core.di
 
 import com.mindfulai.studentwellbeing.data.repository.AuthRepositoryImpl
+import com.mindfulai.studentwellbeing.data.repository.DataDeletionRepositoryImpl
 import com.mindfulai.studentwellbeing.data.repository.UsageRepositoryImpl
 import com.mindfulai.studentwellbeing.data.repository.WellbeingRepositoryImpl
 import com.mindfulai.studentwellbeing.domain.repository.AuthRepository
+import com.mindfulai.studentwellbeing.domain.repository.DataDeletionRepository
 import com.mindfulai.studentwellbeing.domain.repository.UsageRepository
 import com.mindfulai.studentwellbeing.domain.repository.WellbeingRepository
 import dagger.Binds
@@ -33,4 +35,10 @@ abstract class RepositoryModule {
     abstract fun bindWellbeingRepository(
         wellbeingRepositoryImpl: WellbeingRepositoryImpl
     ): WellbeingRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDataDeletionRepository(
+        dataDeletionRepositoryImpl: DataDeletionRepositoryImpl
+    ): DataDeletionRepository
 }

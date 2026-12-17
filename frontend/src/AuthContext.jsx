@@ -78,7 +78,15 @@ export function AuthProvider({ children }) {
     return request;
   }
 
-  const value = useMemo(() => ({ user, login, register, logout }), [user]);
+  function clearSessionAfterDataDeletion() {
+    // The deletion endpoint has already revoked server sessions. Do not send a
+    // second request with credentials that the server has just invalidated.
+    sessionOperation.current += 1;
+    clearLocalSession();
+    setUser(null);
+  }
+
+  const value = useMemo(() => ({ user, login, register, logout, clearSessionAfterDataDeletion }), [user]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

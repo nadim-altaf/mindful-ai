@@ -7,6 +7,7 @@ import com.mindfulai.studentwellbeing.data.remote.dto.ConsentStatusDto
 import com.mindfulai.studentwellbeing.data.remote.dto.ConsentChoicesRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.ConsentPurposeUpdateDto
 import com.mindfulai.studentwellbeing.data.remote.dto.DeviceUsageSummaryRequestDto
+import com.mindfulai.studentwellbeing.data.remote.dto.DeleteMyDataResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.LoginRequestDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MessageResponseDto
 import com.mindfulai.studentwellbeing.data.remote.dto.MobileLogoutRequestDto
@@ -71,6 +72,9 @@ interface MindfulAiApi {
 
     @GET("api/me/privacy")
     suspend fun getPrivacy(): PrivacyResponseDto
+
+    @DELETE("api/me/data")
+    suspend fun deleteMyData(): DeleteMyDataResponseDto
 
     @POST("api/me/device-usage")
     suspend fun uploadUsage(

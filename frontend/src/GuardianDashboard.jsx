@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, friendlyError } from "./api";
+import { useAuth } from "./AuthContext";
 import { AppShell, Alert, Loading, PageHeading } from "./components";
-import { advanceSession, formatDuration, startSession, toggleSession } from "./guardian";
+import { advanceSession, formatDuration, GUARDIAN_STORAGE_KEY, startSession, toggleSession } from "./guardian";
 
 const defaults = {
   social_limit_minutes: 120, warning_threshold_percent: 80, limit_reminders_enabled: true,
@@ -11,6 +12,8 @@ const defaults = {
 };
 
 export function GuardianDashboard() {
+  const { clearSessionAfterDataDeletion } = useAuth();
+  const navigate = useNavigate();
   const [settings, setSettings] = useState(defaults);
   const [report, setReport] = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -30,6 +33,9 @@ export function GuardianDashboard() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [confirmDataDeletion, setConfirmDataDeletion] = useState(false);
+  const [deletingData, setDeletingData] = useState(false);
+  const [deletionError, setDeletionError] = useState("");
 
   async function load() {
     try {
@@ -129,6 +135,33 @@ export function GuardianDashboard() {
       setError("");
     } catch (err) { setError(friendlyError(err)); }
   }
+  async function deleteMyData() {
+    if (deletingData) return;
+    setDeletingData(true);
+    setDeletionError("");
+    try {
+      const response = await api.delete("/me/data");
+      if (response.data?.deleted !== true) {
+        setDeletionError("The server did not confirm deletion. Your local data and session were kept. Please retry.");
+        return;
+      }
+      localStorage.removeItem("mindful_guardian_active");
+      localStorage.removeItem(GUARDIAN_STORAGE_KEY);
+      setSession(null);
+      clearSessionAfterDataDeletion();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      if (err.response?.status === 401) {
+        setDeletionError("Your session has expired. The server did not confirm deletion. Sign in again to retry.");
+      } else if (!err.response) {
+        setDeletionError("The service could not confirm the result. Your local data and session were kept; reconnect and retry.");
+      } else {
+        setDeletionError("The server could not confirm deletion. Your local data and session were kept; please retry.");
+      }
+    } finally {
+      setDeletingData(false);
+    }
+  }
   if (loading) return <AppShell><Loading /></AppShell>;
   return <AppShell>
     <PageHeading eyebrow="DIGITAL WELLBEING" title="Guardian dashboard" description="Private goals, focus history, and transparent wellbeing support. Device screen-time remains unavailable until native integration is connected." />
@@ -170,6 +203,34 @@ export function GuardianDashboard() {
       <section className="card"><h2 className="text-xl font-bold">Weekly wellbeing report</h2><p className="mt-2 text-sm text-slate-600">{report?.message}</p><div className="mt-5 grid grid-cols-2 gap-3 text-sm"><div className="rounded-xl bg-sky p-4"><strong>{report?.check_ins || 0}</strong><span className="block text-slate-600">check-ins this week</span></div><div className="rounded-xl bg-sky p-4"><strong>{report?.previous_check_ins || 0}</strong><span className="block text-slate-600">previous period</span></div></div>{report?.changes_available && <p className="mt-4 text-sm text-slate-600">Reported PHQ-9 change: <strong>{report.phq9_change}</strong>; GAD-7 change: <strong>{report.gad7_change}</strong>. These are reported-score changes, not causal effects.</p>}</section>
       <section className="card"><h2 className="text-xl font-bold">Private journal</h2><p className="mt-1 text-sm text-slate-600">Stored for you only. Journal text is not sent to the ML pipeline or an external AI provider.</p><form className="mt-5" onSubmit={addJournal}><textarea className="input min-h-24" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength="10000" placeholder="Write a private reflection…" aria-label="Private journal entry" /><button className="button-primary mt-3" disabled={!draft.trim() || consent?.purposes?.journal_lifestyle?.granted !== true}>Save entry</button></form><p className="mt-3 text-sm text-amber-800">{consent?.purposes?.journal_lifestyle?.granted !== true && "Journal viewing and creation require journal and lifestyle consent. You can delete existing entries using their dates in this list."}</p><div className="mt-5 space-y-3">{journal.length ? journal.slice(0, 5).map((entry) => <article className="rounded-xl border border-slate-200 p-3" key={entry.id}>{editingId === entry.id ? <form onSubmit={(event) => editJournal(event, entry.id)}><textarea className="input min-h-20" value={editingContent} onChange={(event) => setEditingContent(event.target.value)} maxLength="10000" aria-label="Edit journal entry" /><div className="mt-2 flex gap-2"><button className="button-primary" type="submit">Save edit</button><button className="button-secondary" type="button" onClick={() => setEditingId(null)}>Cancel</button></div></form> : <><p className="whitespace-pre-wrap text-sm">{entry.content}</p><div className="mt-2 flex gap-3"><button className="text-xs font-semibold text-teal" onClick={() => { setEditingId(entry.id); setEditingContent(entry.content); }}>Edit</button><button className="text-xs font-semibold text-rose-600" onClick={() => removeJournal(entry.id)}>Delete</button></div></>}</article>) : consent?.purposes?.journal_lifestyle?.granted === true ? <p className="mt-4 text-sm text-slate-500">No journal entries yet.</p> : journalDeletionIndex.map((entry) => <div className="flex items-center justify-between rounded-xl border p-3 text-sm" key={entry.id}><span>Stored journal entry updated {new Date(entry.updated_at).toLocaleString()}</span><button className="text-xs font-semibold text-rose-600" onClick={() => removeJournal(entry.id)}>Delete</button></div>)}</div></section>
     </div>
-    <section className="card mt-6" aria-labelledby="privacy-heading"><h2 id="privacy-heading" className="text-xl font-bold">Privacy dashboard</h2><p className="mt-2 text-sm text-slate-600">You control whether this personal workspace can store wellbeing data.</p><div className="mt-5 grid gap-3 sm:grid-cols-3 text-sm"><div className="rounded-xl bg-sky p-4"><strong>{privacy?.consent_active ? "Some purposes active" : "No purpose active"}</strong><span className="block text-slate-600">cloud consent</span></div><div className="rounded-xl bg-sky p-4"><strong>Not connected</strong><span className="block text-slate-600">device usage access</span></div><div className="rounded-xl bg-sky p-4"><strong>{privacy?.stored_data?.length || 0}</strong><span className="block text-slate-600">data categories stored</span></div></div><p className="mt-4 text-xs text-slate-500">Withdrawal prevents future use under the selected purpose. Stored records remain until you request their deletion. Counselors do not receive journal entries or personal goal settings.</p><Link to="/consent" className="button-secondary mt-4 inline-block">Manage privacy choices</Link></section>
+    <section className="card mt-6" aria-labelledby="privacy-heading">
+      <h2 id="privacy-heading" className="text-xl font-bold">Privacy dashboard</h2>
+      <p className="mt-2 text-sm text-slate-600">You control whether this personal workspace can store wellbeing data.</p>
+      <div className="mt-5 grid gap-3 sm:grid-cols-3 text-sm">
+        <div className="rounded-xl bg-sky p-4"><strong>{privacy?.consent_active ? "Some purposes active" : "No purpose active"}</strong><span className="block text-slate-600">cloud consent</span></div>
+        <div className="rounded-xl bg-sky p-4"><strong>Not connected</strong><span className="block text-slate-600">device usage access</span></div>
+        <div className="rounded-xl bg-sky p-4"><strong>{privacy?.stored_data?.length || 0}</strong><span className="block text-slate-600">data categories stored</span></div>
+      </div>
+      <p className="mt-4 text-xs text-slate-500">Withdrawal prevents future use under the selected purpose. Stored records remain until you request their deletion. Counselors do not receive journal entries or personal goal settings.</p>
+      <Link to="/consent" className="button-secondary mt-4 inline-block">Manage privacy choices</Link>
+      <div className="mt-6 border-t border-slate-200 pt-5">
+        <h3 className="font-semibold text-rose-800">Delete my stored data</h3>
+        <p className="mt-2 text-sm text-slate-600">This removes your saved check-ins and predictions, journal and lifestyle records, goals, planner items, focus history, usage summaries, consent records, and active counselor assignments. Your login account and basic identity remain so the deletion request can be audited; you can sign in again, but consent will be off.</p>
+        <p className="mt-2 text-xs text-slate-500">The deletion audit record and revoked assignment history may be retained for security and accountability. The server must confirm deletion before this browser clears its session and local focus data.</p>
+        {deletionError && !confirmDataDeletion && <p className="mt-3 text-sm text-rose-700" role="alert">{deletionError}</p>}
+        <button className="button-secondary mt-4 border-rose-300 text-rose-800" type="button" onClick={() => { setDeletionError(""); setConfirmDataDeletion(true); }}>Delete my data</button>
+      </div>
+    </section>
+    {confirmDataDeletion && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+      <section className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" role="alertdialog" aria-modal="true" aria-labelledby="delete-confirm-title" aria-describedby="delete-confirm-description">
+        <h2 id="delete-confirm-title" className="text-xl font-bold text-rose-800">Confirm data deletion</h2>
+        <p id="delete-confirm-description" className="mt-3 text-sm leading-6 text-slate-700">Your saved wellbeing and planning records will be permanently deleted. Your account itself will remain. This cannot be undone.</p>
+        {deletionError && <p className="mt-3 text-sm text-rose-700" role="alert">{deletionError}</p>}
+        <div className="mt-6 flex flex-wrap justify-end gap-3">
+          <button className="button-secondary" type="button" disabled={deletingData} onClick={() => setConfirmDataDeletion(false)}>Cancel</button>
+          <button className="button-primary bg-rose-700 hover:bg-rose-800" type="button" disabled={deletingData} onClick={deleteMyData}>{deletingData ? "Requesting deletion…" : "Permanently delete data"}</button>
+        </div>
+      </section>
+    </div>}
   </AppShell>;
 }

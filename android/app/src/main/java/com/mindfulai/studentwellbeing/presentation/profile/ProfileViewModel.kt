@@ -13,6 +13,7 @@ import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.LogoutUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.WithdrawConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.UpdateConsentPurposeUseCase
+import com.mindfulai.studentwellbeing.domain.usecase.DeleteMyDataUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,7 +36,9 @@ data class ProfileUiState(
     val isWithdrawalPending: Boolean = false,
     val withdrawalError: String? = null,
     val pendingPurpose: ConsentPurpose? = null,
-    val pendingDesiredState: Boolean? = null
+    val pendingDesiredState: Boolean? = null,
+    val isDeletingData: Boolean = false,
+    val deletionError: String? = null
 )
 
 @HiltViewModel
@@ -46,7 +49,8 @@ class ProfileViewModel @Inject constructor(
     private val logoutUseCase: LogoutUseCase,
     private val withdrawConsentUseCase: WithdrawConsentUseCase,
     private val appPreferences: AppPreferences,
-    private val cloudAccess: ConsentAwareCloudAccess
+    private val cloudAccess: ConsentAwareCloudAccess,
+    private val deleteMyDataUseCase: DeleteMyDataUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProfileUiState())
@@ -183,6 +187,31 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch {
             logoutUseCase()
             onLoggedOut()
+        }
+    }
+
+    fun deleteMyData(onDeleted: () -> Unit) {
+        if (_uiState.value.isDeletingData) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeletingData = true, deletionError = null) }
+            when (val result = deleteMyDataUseCase()) {
+                is Resource.Success -> {
+                    _uiState.update { it.copy(isDeletingData = false) }
+                    onDeleted()
+                }
+                is Resource.Error -> _uiState.update {
+                    it.copy(
+                        isDeletingData = false,
+                        deletionError = "The server did not confirm deletion. Your local data and session were kept. ${result.message} Retry when ready."
+                    )
+                }
+                is Resource.Loading -> _uiState.update {
+                    it.copy(
+                        isDeletingData = false,
+                        deletionError = "Deletion has not been confirmed. Your local data and session were kept. Retry when ready."
+                    )
+                }
+            }
         }
     }
 }

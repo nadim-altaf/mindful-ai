@@ -45,6 +45,10 @@ object GuardianPreferences {
     fun limit(context: Context, packageName: String): Int =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .getInt(LIMIT_PREFIX + packageName, 60)
+
+    fun resetAfterDataDeletion(context: Context) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
+    }
 }
 
 enum class GuardianMode { OFF, FOCUS, STUDY, SLEEP, DETOX }

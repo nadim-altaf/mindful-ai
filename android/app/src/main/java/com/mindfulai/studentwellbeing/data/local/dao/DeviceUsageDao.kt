@@ -26,4 +26,7 @@ interface DeviceUsageDao {
 
     @Query("DELETE FROM device_usage_records WHERE capturedAt < :cutoff")
     suspend fun deleteOldRecords(cutoff: String)
+
+    @Query("DELETE FROM device_usage_records")
+    suspend fun deleteAll()
 }

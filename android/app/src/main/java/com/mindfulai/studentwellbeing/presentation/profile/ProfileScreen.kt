@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,9 +29,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +60,7 @@ fun ProfileScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val privacyStatus = state.privacyStatus
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -161,6 +167,7 @@ fun ProfileScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
+
                                 Switch(
                                     checked = privacyStatus?.purposes?.get(purpose)?.granted == true && state.localChoices[purpose] == true,
                                     onCheckedChange = { enabled -> viewModel.updatePurposeConsent(purpose, enabled) },
@@ -168,6 +175,34 @@ fun ProfileScreen(
                                     colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary)
                                 )
                             }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "Delete my stored data",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Removes your saved check-ins, predictions, journal and lifestyle records, focus and usage history, goals, planner data, consent records, and active counselor assignments. Your login account and basic identity remain, and you may sign in again with all optional consent off. Deletion audit details and revoked assignment history may be retained for accountability.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Android Usage Access is a system permission. After deletion, Guardian monitoring is turned off; if you also want to revoke that system permission, remove it in Android Settings.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        state.deletionError?.let { message ->
+                            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedButton(
+                            onClick = { showDeleteConfirmation = true },
+                            enabled = !state.isDeletingData,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (state.isDeletingData) "Requesting deletion…" else "Delete my data")
                         }
                     }
                 }
@@ -234,6 +269,28 @@ fun ProfileScreen(
                 Spacer(modifier = Modifier.height(Spacing.l))
             }
         }
+    }
+
+    if (showDeleteConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!state.isDeletingData) showDeleteConfirmation = false },
+            title = { Text("Confirm data deletion") },
+            text = {
+                Text("This permanently deletes the saved personal and wellbeing records listed in Privacy & Consent. Your account will remain, but this action cannot be undone. The app will sign you out only after the server confirms deletion.")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.isDeletingData,
+                    onClick = { viewModel.deleteMyData { onLogout() } }
+                ) { Text(if (state.isDeletingData) "Deleting…" else "Permanently delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.isDeletingData,
+                    onClick = { showDeleteConfirmation = false }
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 

@@ -859,7 +859,9 @@ def test_delete_my_data_removes_all_student_owned_records_and_blocks_sync(client
         session.add(Alert(prediction_id=prediction.id, user_id=user_id, reason="test"))
         session.commit()
 
-    assert client.delete("/api/me/data", headers=headers).status_code == 200
+    deletion = client.delete("/api/me/data", headers=headers)
+    assert deletion.status_code == 200
+    assert deletion.json() == {"deleted": True}
     with client.session_factory() as session:
         user = session.scalar(select(User).where(User.email == "student@example.com"))
         assert user is not None  # This endpoint deletes personal data, not the account itself.
@@ -975,6 +977,7 @@ def test_student_data_routes_reject_counselor(client):
         token = access_for(session, counselor)
 
     headers = auth(token)
+    assert client.delete("/api/me/data").status_code == 401
     assert client.put("/api/consent", headers=headers, json={"purposes": {}}).status_code == 403
     assert client.delete("/api/consent", headers=headers).status_code == 403
     assert client.post(
