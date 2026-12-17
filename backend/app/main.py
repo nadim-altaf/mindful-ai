@@ -63,8 +63,8 @@ from .security import (
     verify_password,
     verify_unknown_user_password,
 )
-from .model import predict as legacy_predict
 from ml.intelligence import analyze_wellbeing
+from ml.provenance import ModelProvenanceError, model_safety_status as verify_model_safety_status
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -74,6 +74,14 @@ from starlette.responses import JSONResponse, StreamingResponse
 import structlog
 
 settings = get_settings()
+
+
+def model_safety_status(model_dir: Path) -> dict:
+    """Check model governance against the deployment-configured trust anchor."""
+    key_path = settings.model_governance_public_key_path
+    return verify_model_safety_status(model_dir, Path(key_path) if key_path else None)
+
+
 app = FastAPI(title="Mindful Campus API", version="1.0.0", description="Decision-support only; not a clinical assessment service.")
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
 app.state.limiter = limiter
@@ -205,12 +213,23 @@ def has_consent(db: Session, user_id: int, purpose: ConsentPurpose) -> bool:
     return bool(event and event.is_granted)
 
 
-def prediction_is_currently_authorized(db: Session, prediction: RiskPrediction) -> bool:
+def prediction_is_currently_authorized(
+    db: Session,
+    prediction: RiskPrediction,
+    model_status: dict | None = None,
+) -> bool:
     """A prediction is visible only under the exact grants used to derive it.
 
     Re-consenting creates new event IDs, so old derived data does not silently
     regain access. Legacy predictions have unknown lineage and stay hidden.
     """
+    model_status = model_status or model_safety_status(Path(settings.model_dir))
+    if (
+        not prediction.model_version
+        or prediction.model_version != model_status.get("model_bundle")
+        or not active_registered_model_matches(db, model_status, prediction.model_version)
+    ):
+        return False
     required = {ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE}
     lock_consent_owner(db, prediction.user_id)
     captured = prediction.consent_event_ids or {}
@@ -222,6 +241,32 @@ def prediction_is_currently_authorized(db: Session, prediction: RiskPrediction) 
         and event.is_granted
         and str(event.id) == str(captured[purpose.value])
         for purpose in required
+    )
+
+
+def active_registered_model_matches(
+    db: Session,
+    model_status: dict,
+    expected_version: str | None = None,
+) -> bool:
+    """Require the approved on-disk bundle and active registry record to agree."""
+    version = model_status.get("model_bundle")
+    if (
+        not model_status.get("individualized_predictions_allowed")
+        or not version
+        or (expected_version is not None and version != expected_version)
+        or not model_status.get("manifest_sha256")
+    ):
+        return False
+    registered = db.scalar(
+        select(ModelRegistry)
+        .where(ModelRegistry.version == version)
+        .execution_options(populate_existing=True)
+    )
+    return bool(
+        registered
+        and registered.active
+        and registered.provenance_sha256 == model_status["manifest_sha256"]
     )
 
 
@@ -410,9 +455,13 @@ def health() -> dict[str, str]:
 @app.get("/api/ready")
 def ready(db: Session = Depends(get_db)) -> dict[str, str]:
     db.execute(select(1))
-    if not Path(settings.model_dir).exists():
-        raise HTTPException(status_code=503, detail="ML artifacts are unavailable.")
-    return {"status": "ready"}
+    model_status = model_safety_status(Path(settings.model_dir))
+    return {
+        "status": "ready",
+        "individualized_predictions": (
+            "enabled" if active_registered_model_matches(db, model_status) else "disabled"
+        ),
+    }
 
 
 @app.post("/api/predict")
@@ -427,17 +476,10 @@ def legacy_prediction(
     endpoints, which store the approved survey workflow.
     """
     require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
-    required = ("mood", "stress", "sleep", "connection", "habits")
-    result = legacy_predict([getattr(payload, key) for key in required])
-    return {
-        "wellbeing_score": result.wellbeing_score,
-        "risk_probability": result.risk_probability,
-        "confidence": result.confidence,
-        "contributions": result.contributions,
-        "model": "scikit-learn logistic regression",
-        "disclaimer": "Decision-support estimate only; discuss concerns with a qualified counselor.",
-        "persisted": False,
-    }
+    raise HTTPException(
+        status_code=503,
+        detail="Individualized model indicators are disabled because this embedded model has no verifiable training provenance or governance approval.",
+    )
 
 
 def set_refresh_cookie(response: Response, refresh: str) -> None:
@@ -868,7 +910,20 @@ def latest_inputs(db: Session, user_id: int) -> dict:
 def run_ml(inputs: dict) -> dict:
     try:
         from ml.predict import predict_student
-        return predict_student(inputs, model_dir=Path(settings.model_dir))
+        return predict_student(
+            inputs,
+            model_dir=Path(settings.model_dir),
+            public_key_path=Path(settings.model_governance_public_key_path)
+            if settings.model_governance_public_key_path
+            else None,
+        )
+    except ModelProvenanceError as exc:
+        status = model_safety_status(Path(settings.model_dir))["status"]
+        if status == "research_demo_only":
+            detail = "Individualized model indicators are disabled because the current artifacts are research/demo-only."
+        else:
+            detail = "Individualized model indicators are disabled because model provenance and governance approval could not be verified."
+        raise HTTPException(status_code=503, detail=detail) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail="Trained ML artifacts are unavailable.") from exc
 
@@ -902,8 +957,20 @@ def numeric_change(name: str, current: float, previous: float) -> dict:
 @app.post("/api/predictions/run", response_model=PredictionResponse)
 def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    model_status = model_safety_status(Path(settings.model_dir))
+    if not active_registered_model_matches(db, model_status):
+        raise HTTPException(
+            status_code=503,
+            detail="No active registered model with verified provenance and governance approval is available.",
+        )
     inputs = latest_inputs(db, user.id)
     result = run_ml(inputs)
+    current_status = model_safety_status(Path(settings.model_dir))
+    if (
+        current_status.get("manifest_sha256") != model_status.get("manifest_sha256")
+        or not active_registered_model_matches(db, current_status, model_status.get("model_bundle"))
+    ):
+        raise HTTPException(status_code=503, detail="Model governance state changed during prediction; no output was stored.")
     prediction = RiskPrediction(
         user_id=user.id,
         stress_risk=result["stress_risk"]["risk_level"],
@@ -915,6 +982,7 @@ def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
             purpose.value: str(consent_events_by_purpose(db, user.id)[purpose].id)
             for purpose in (ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
         },
+        model_version=model_status["model_bundle"],
     )
     db.add(prediction)
     db.flush()
@@ -941,7 +1009,12 @@ def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     prediction_query = select(RiskPrediction).where(RiskPrediction.user_id == user.id) if has_assessments and has_lifestyle else select(RiskPrediction).where(False)
     survey_query = select(SurveyResponse).where(SurveyResponse.user_id == user.id) if has_assessments else select(SurveyResponse).where(False)
     lifestyle_query = select(LifestyleLog).where(LifestyleLog.user_id == user.id) if has_lifestyle else select(LifestyleLog).where(False)
-    predictions = [prediction for prediction in db.scalars(prediction_query.order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())).all() if prediction_is_currently_authorized(db, prediction)][:2]
+    model_status = model_safety_status(Path(settings.model_dir))
+    predictions = [
+        prediction
+        for prediction in db.scalars(prediction_query.order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())).all()
+        if prediction_is_currently_authorized(db, prediction, model_status)
+    ][:2]
     surveys = list(db.scalars(survey_query.order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all())
     lifestyle = list(db.scalars(lifestyle_query.order_by(LifestyleLog.submitted_at.desc(), LifestyleLog.id.desc()).limit(2)).all())
     changes: dict = {
@@ -974,6 +1047,12 @@ def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
             )
     return {
         "student_id": pseudonym(user.id),
+        "prediction_availability": model_status,
+        "latest_self_reported_screening": ({
+            "phq9_total": surveys[0].phq9_total,
+            "gad7_total": surveys[0].gad7_total,
+            "submitted_at": surveys[0].submitted_at,
+        } if has_assessments and surveys else None),
         "latest_prediction": serialize_prediction(predictions[0] if predictions else None),
         "previous_prediction": serialize_prediction(predictions[1] if len(predictions) >= 2 else None),
         "changes": changes,
@@ -985,8 +1064,9 @@ def my_history(user: StudentUser, db: Session = Depends(get_db)) -> dict:
     require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
     assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
     lifestyle_allowed = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    model_status = model_safety_status(Path(settings.model_dir))
     return {
-        "predictions": [prediction for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, prediction)] if assessments and lifestyle_allowed else [],
+        "predictions": [prediction for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, prediction, model_status)] if assessments and lifestyle_allowed else [],
         "surveys": list(db.scalars(select(SurveyResponse).where(SurveyResponse.user_id == user.id).order_by(SurveyResponse.submitted_at.desc())).all()) if assessments else [],
         "lifestyle": list(db.scalars(select(LifestyleLog).where(LifestyleLog.user_id == user.id).order_by(LifestyleLog.submitted_at.desc())).all()) if lifestyle_allowed else [],
     }
@@ -1078,7 +1158,8 @@ def wellbeing_recommendations(user: StudentUser, db: Session = Depends(get_db)) 
         .where(RiskPrediction.user_id == user.id)
         .order_by(RiskPrediction.created_at.desc())
     ) if has_assessments and has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE) else None
-    if prediction is not None and not prediction_is_currently_authorized(db, prediction):
+    model_status = model_safety_status(Path(settings.model_dir))
+    if prediction is not None and not prediction_is_currently_authorized(db, prediction, model_status):
         prediction = None
     usage = db.scalar(
         select(DeviceUsageSummary)
@@ -1688,10 +1769,11 @@ def counselor_students(
     )
     rows = db.execute(stmt.order_by(RiskPrediction.created_at.desc())).all()
     result = []
+    model_status = model_safety_status(Path(settings.model_dir))
     for prediction, student in rows:
         if not counselor_assignment_is_active(db, user.id, student.id):
             continue
-        if not prediction_is_currently_authorized(db, prediction):
+        if not prediction_is_currently_authorized(db, prediction, model_status):
             continue
         if risk and risk not in {prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk}:
             continue
@@ -1718,11 +1800,12 @@ def counselor_alerts(user: CounselorUser, db: Session = Depends(get_db)) -> list
         .order_by(Alert.created_at.desc())
     ).all()
     result = []
+    model_status = model_safety_status(Path(settings.model_dir))
     for alert in rows:
         if not counselor_assignment_is_active(db, user.id, alert.user_id):
             continue
         prediction = db.get(RiskPrediction, alert.prediction_id)
-        if prediction is not None and prediction_is_currently_authorized(db, prediction):
+        if prediction is not None and prediction_is_currently_authorized(db, prediction, model_status):
             result.append({"id": alert.id, "student_id": pseudonym(alert.user_id), "priority": alert.priority, "reason": alert.reason, "created_at": alert.created_at})
     return result
 
@@ -1730,7 +1813,8 @@ def counselor_alerts(user: CounselorUser, db: Session = Depends(get_db)) -> list
 @app.get("/api/counselor/students/{student_id}")
 def counselor_student_detail(student_id: str, user: CounselorUser, db: Session = Depends(get_db)) -> dict:
     student = assigned_student_by_pseudonym(db, user.id, student_id)
-    predictions = [row for row in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, row)]
+    model_status = model_safety_status(Path(settings.model_dir))
+    predictions = [row for row in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, row, model_status)]
     response = {"student_id": pseudonym(student.id), "predictions": [serialize_prediction(row) for row in predictions]}
     db.add(AuditLog(actor_id=user.id, action="view_individual_record", target_user_id=student.id))
     db.commit()
@@ -1772,7 +1856,8 @@ def mark_reviewed(prediction_id: int, user: CounselorUser, db: Session = Depends
     if prediction is None:
         raise HTTPException(status_code=404, detail="Prediction not found.")
     require_counselor_student_access(db, user.id, prediction.user_id)
-    if not prediction_is_currently_authorized(db, prediction):
+    model_status = model_safety_status(Path(settings.model_dir))
+    if not prediction_is_currently_authorized(db, prediction, model_status):
         raise HTTPException(status_code=404, detail="Prediction not found.")
     prediction.reviewed_by_counselor = True
     db.add(AuditLog(actor_id=user.id, action="mark_prediction_reviewed", target_user_id=prediction.user_id))
@@ -1784,8 +1869,9 @@ def mark_reviewed(prediction_id: int, user: CounselorUser, db: Session = Depends
 def export_student_data(student_id: str, user: CounselorUser, db: Session = Depends(get_db)) -> StreamingResponse:
     student = assigned_student_by_pseudonym(db, user.id, student_id)
     rows = ["pseudonymous_student_id,stress_risk,anxiety_risk,depression_risk,reviewed"]
+    model_status = model_safety_status(Path(settings.model_dir))
     for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == student.id).order_by(RiskPrediction.created_at)).all():
-        if not prediction_is_currently_authorized(db, prediction):
+        if not prediction_is_currently_authorized(db, prediction, model_status):
             continue
         rows.append(",".join([pseudonym(student.id), prediction.stress_risk, prediction.anxiety_risk, prediction.depression_risk, str(prediction.reviewed_by_counselor)]))
     export_content = "\n".join(rows)
@@ -1906,8 +1992,9 @@ def admin_audit(user: User = Depends(require_roles("admin")), db: Session = Depe
 def admin_stats(user: User = Depends(require_roles("admin")), db: Session = Depends(get_db)) -> dict:
     counts: dict[str, int] = {}
     authorized_users: set[int] = set()
+    model_status = model_safety_status(Path(settings.model_dir))
     for prediction in db.scalars(select(RiskPrediction)).all():
-        if prediction_is_currently_authorized(db, prediction):
+        if prediction_is_currently_authorized(db, prediction, model_status):
             authorized_users.add(prediction.user_id)
             counts[prediction.stress_risk] = counts.get(prediction.stress_risk, 0) + 1
     return {"students_with_consent": len(authorized_users), "stress_risk_counts": counts}
@@ -1918,11 +2005,47 @@ def admin_models(user: User = Depends(require_roles("admin")), db: Session = Dep
     return list(db.scalars(select(ModelRegistry).order_by(ModelRegistry.version)).all())
 
 
+@app.post("/api/admin/models/register", status_code=201)
+def register_model(
+    user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict[str, str | bool]:
+    """Register only the configured, hash-verified, governance-approved bundle."""
+    model_status = model_safety_status(Path(settings.model_dir))
+    version = model_status.get("model_bundle")
+    manifest_digest = model_status.get("manifest_sha256")
+    if not model_status["individualized_predictions_allowed"] or not version or not manifest_digest:
+        raise HTTPException(
+            status_code=409,
+            detail="Model registration is disabled until artifact provenance and independent governance approval are verified.",
+        )
+    model = db.get(ModelRegistry, version)
+    if model is None:
+        model = ModelRegistry(version=version, metrics={}, provenance_sha256=manifest_digest)
+        db.add(model)
+    else:
+        model.provenance_sha256 = manifest_digest
+        model.active = False
+        model.activated_at = None
+    audit(db, user, "register_model")
+    return {"version": version, "registered": True, "active": False}
+
+
 @app.post("/api/admin/models/{version}/activate")
 def activate_model(version: str, user: User = Depends(require_roles("admin")), db: Session = Depends(get_db)) -> dict[str, str]:
     model = db.get(ModelRegistry, version)
     if model is None:
         raise HTTPException(status_code=404, detail="Model version not found.")
+    model_status = model_safety_status(Path(settings.model_dir))
+    if (
+        not model_status["individualized_predictions_allowed"]
+        or model_status.get("model_bundle") != version
+        or model.provenance_sha256 != model_status.get("manifest_sha256")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Model activation is disabled until artifact provenance and independent governance approval are verified.",
+        )
     for candidate in db.scalars(select(ModelRegistry)).all():
         candidate.active = candidate.version == version
     model.activated_at = datetime.now(timezone.utc)

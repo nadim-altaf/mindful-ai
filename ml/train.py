@@ -27,6 +27,7 @@ from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
 from .generate_synthetic_data import FEATURE_COLUMNS, TARGET_COLUMNS, generate_dataset
+from .provenance import write_provenance
 
 CATEGORICAL_FEATURES = ["gpa_trend", "department_group"]
 NUMERIC_FEATURES = [column for column in FEATURE_COLUMNS if column not in CATEGORICAL_FEATURES]
@@ -84,6 +85,8 @@ def train_models(
     data: pd.DataFrame,
     artifact_dir: Path = Path("ml/artifacts"),
     seed: int = 42,
+    source_type: str = "unverified_external_data",
+    label_source: str = "unverified",
 ) -> dict[str, Any]:
     """Train all candidates, save best artifacts, metrics, and confusion plots."""
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -188,6 +191,18 @@ def train_models(
         )
         report[target] = {"best_model": best_name, "cross_validation": candidates, "test_metrics": metrics}
     (artifact_dir / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    write_provenance(
+        artifact_dir,
+        data,
+        source_type=source_type,
+        label_source=label_source,
+    )
+    write_provenance(
+        artifact_dir / "model_v1",
+        data,
+        source_type=source_type,
+        label_source=label_source,
+    )
     return report
 
 
@@ -196,8 +211,13 @@ def main() -> None:
     parser.add_argument("--data", type=Path)
     parser.add_argument("--artifacts", type=Path, default=Path("ml/artifacts"))
     args = parser.parse_args()
-    data = pd.read_csv(args.data) if args.data else generate_dataset()
-    train_models(data, args.artifacts)
+    if args.data:
+        data = pd.read_csv(args.data)
+        source_type, label_source = "unverified_external_data", "unverified"
+    else:
+        data = generate_dataset()
+        source_type, label_source = "synthetic_generated", "rule_derived"
+    train_models(data, args.artifacts, source_type=source_type, label_source=label_source)
 
 
 if __name__ == "__main__":

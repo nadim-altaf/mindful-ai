@@ -45,6 +45,8 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
         connection.exec_driver_sql("DROP TABLE counselor_student_assignments")
         connection.exec_driver_sql("DROP TABLE consent_events")
         connection.exec_driver_sql("ALTER TABLE risk_predictions DROP COLUMN consent_event_ids")
+        connection.exec_driver_sql("ALTER TABLE risk_predictions DROP COLUMN model_version")
+        connection.exec_driver_sql("ALTER TABLE model_registry DROP COLUMN provenance_sha256")
         connection.exec_driver_sql("DROP INDEX ix_refresh_tokens_family_id")
         connection.exec_driver_sql("ALTER TABLE refresh_tokens DROP COLUMN family_id")
         connection.execute(
@@ -68,13 +70,15 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0011_counselor_student_assignments",)
+        ).fetchone() == ("0012_model_provenance_lineage",)
         assert connection.execute(
             "SELECT email FROM users"
         ).fetchone() == ("legacy@example.com",)
         assert connection.execute("SELECT is_active, version FROM consents").fetchone() == (1, "legacy-2026")
         assert connection.execute("SELECT COUNT(*) FROM consent_events").fetchone() == (0,)
         assert "consent_event_ids" in {row[1] for row in connection.execute("PRAGMA table_info(risk_predictions)")}
+        assert "model_version" in {row[1] for row in connection.execute("PRAGMA table_info(risk_predictions)")}
+        assert "provenance_sha256" in {row[1] for row in connection.execute("PRAGMA table_info(model_registry)")}
         assert "family_id" in {row[1] for row in connection.execute("PRAGMA table_info(refresh_tokens)")}
         assert "counselor_student_assignments" in {
             row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -117,7 +121,7 @@ def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0011_counselor_student_assignments",)
+        ).fetchone() == ("0012_model_provenance_lineage",)
         assert {
             row[0]
             for row in connection.execute(
@@ -126,7 +130,7 @@ def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
         } >= {"users", "consents", "consent_events", "survey_responses", "risk_predictions", "guardian_settings", "focus_sessions", "journal_entries", "wellbeing_goals", "study_tasks", "planner_preferences", "distraction_logs", "counselor_student_assignments"}
 
 
-def test_revision_0010_upgrades_to_0011_without_losing_existing_rows(tmp_path):
+def test_revision_0010_upgrades_to_head_without_losing_existing_rows(tmp_path):
     database_path = tmp_path / "revision-0010.db"
     database_url = f"sqlite:///{database_path.as_posix()}"
     run_migrations(database_url, "0010_refresh_session_families")
@@ -146,7 +150,7 @@ def test_revision_0010_upgrades_to_0011_without_losing_existing_rows(tmp_path):
 
     with sqlite3.connect(database_path) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0011_counselor_student_assignments",
+            "0012_model_provenance_lineage",
         )
         assert connection.execute("SELECT email FROM users WHERE id = 1").fetchone() == (
             "synthetic-0010@example.invalid",
@@ -156,6 +160,7 @@ def test_revision_0010_upgrades_to_0011_without_losing_existing_rows(tmp_path):
             None,
         )
         assert connection.execute("SELECT COUNT(*) FROM counselor_student_assignments").fetchone() == (0,)
+        assert connection.execute("SELECT model_version FROM risk_predictions").fetchone() is None
 
 
 def test_migrations_preserve_representative_legacy_records_and_do_not_invent_consent(tmp_path):
@@ -199,8 +204,8 @@ def test_migrations_preserve_representative_legacy_records_and_do_not_invent_con
             "SELECT phq9_total, gad7_total, phq9_item_9 FROM survey_responses WHERE user_id = 1"
         ).fetchone() == (7, 5, 0)
         assert connection.execute(
-            "SELECT stress_risk, anxiety_risk, depression_risk, consent_event_ids FROM risk_predictions WHERE user_id = 1"
-        ).fetchone() == ("Moderate", "Low", "Low", "{}")
+            "SELECT stress_risk, anxiety_risk, depression_risk, consent_event_ids, model_version FROM risk_predictions WHERE user_id = 1"
+        ).fetchone() == ("Moderate", "Low", "Low", "{}", None)
         assert connection.execute(
             "SELECT token_hash, family_id FROM refresh_tokens WHERE user_id = 1"
         ).fetchone() == ("synthetic-legacy-token", None)

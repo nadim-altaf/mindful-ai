@@ -15,8 +15,8 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/auth/password-reset/request` | Public | Console-stub reset request |
 | POST | `/auth/password-reset/confirm` | Public | Confirm reset token |
 | GET | `/health` | Public | Liveness |
-| GET | `/ready` | Public | Database/model readiness |
-| POST | `/predict` | Student + active consent | Compatibility-only, non-persisting estimate; new clients should use the survey workflow |
+| GET | `/ready` | Public | Database readiness and whether individualized predictions are enabled |
+| POST | `/predict` | Student + active consent | Disabled (`503`) because the embedded model lacks verifiable provenance and governance approval |
 | POST | `/consent` | Student | Give versioned consent; no request body |
 | DELETE | `/consent` | Student | Withdraw consent |
 | DELETE | `/me/data` | Student | Hard-delete personal data |
@@ -28,7 +28,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/me/device-usage` | Student + consent | Store explicitly synced aggregate Android usage |
 | GET | `/me/recommendations` | Student + consent | Return personalized non-clinical suggestions |
 | POST | `/me/assistant` | Student + consent | Return bounded supportive guidance or urgent support information |
-| POST | `/predictions/run` | Student + consent | Run active models |
+| POST | `/predictions/run` | Student + consent | Run only a provenance-verified, governance-approved model; currently returns `503` without storing an output |
 | GET | `/counselor/students` | Counselor/admin | Filter pseudonymous students |
 | GET | `/counselor/students/{id}` | Counselor/admin | Audited individual view |
 | POST | `/counselor/students/{id}/reveal` | Counselor/admin | Audited identity reveal with reason |
@@ -40,7 +40,10 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | GET/PATCH | `/admin/users` | Admin | Manage user status and roles |
 | GET | `/admin/audit` | Admin | Filter audit events |
 | GET | `/admin/stats` | Admin | Aggregate statistics |
+| POST | `/admin/models/register` | Admin | Register only the verified, approved configured bundle |
 | GET/PATCH | `/admin/models` | Admin | Model registry and activation |
 | POST | `/admin/retention/run` | Admin | Execute configured retention job |
 
-Response labels are `Low`, `Moderate`, or `High`, with confidence and SHAP factors. No route performs automatic outreach. Password-reset requests currently store only a hashed token; an approved email delivery integration is still required before production use.
+When a future model is approved and explicitly registered/activated against the exact provenance-manifest digest, its response may contain indicator labels, confidence, and SHAP factors. The checked-in model bundle is currently blocked and its stored outputs are hidden from student, counselor, and aggregate reads. New records store the model version; legacy rows without it remain hidden. Self-reported questionnaire scores remain separate. No route performs automatic outreach. Password-reset requests currently store only a hashed token; an approved email delivery integration is still required before production use.
+
+Model approval is accepted only when the manifest has a valid Ed25519 signature from the public key configured by `MODEL_GOVERNANCE_PUBLIC_KEY_PATH`. Configure that PEM file through deployment secrets/configuration outside `MODEL_DIR`; never place the private signing key in the service or model directory. Missing key material or a signature that does not bind the current model version, dataset digest, artifact hashes, intended use, reviewer, and approval record leaves individualized outputs disabled.

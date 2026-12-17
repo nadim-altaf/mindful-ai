@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "model_bundle": "model_v1",
+  "training_data": {
+    "source_type": "unknown_legacy_training_source",
+    "label_source": "unknown_legacy_label_source",
+    "row_count": null,
+    "sha256": null,
+    "records_embedded": false
+  },
+  "use_restriction": "unverified_provenance",
+  "individualized_predictions_allowed": false,
+  "governance_approval": null,
+  "artifacts_sha256": {
+    "stress_risk.joblib": "d319ea4402893bad71be14e8930fe41310b3a8a7b9c8938ae4d9b12d130caf1c",
+    "anxiety_risk.joblib": "c02826154a25ff951e57a66a050c59ef5efaa3ec045da8bb424220c5e4ac5a0d",
+    "depression_risk.joblib": "548d7f7d0688eb4cc3e8aa0f260cdf8d0979d825a72ea527067cf62365098fb0"
+  }
+}

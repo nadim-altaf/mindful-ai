@@ -1,10 +1,10 @@
-# AI-Based Mental Health Risk / Wellbeing Analysis Among Students
+# MINDFUL AI — Student Wellbeing and Digital Wellness
 
-Mindful Campus is a B.Tech project decision-support platform for confidential student wellbeing screening. It combines PHQ-9, GAD-7, academic/lifestyle context, explainable ML, counselor review, and privacy controls. It is not a clinical assessment service; every risk indicator requires human interpretation.
+MINDFUL AI is a student wellbeing decision-support project with confidential self-reported check-ins and privacy controls. Questionnaire totals are screening scores, not diagnoses or ML predictions. Individualized outputs from the bundled models are disabled because their historical training-data provenance cannot be verified. Models trained on synthetic, rule-derived labels are research/demo-only and cannot generate real-student risk claims.
 
 ## Overview
 
-Students can register, give informed consent, complete PHQ-9, GAD-7, and lifestyle forms, view their own summary, use a private browser-based Focus mode, and access support guidance. Counselors can review consented records, risk filters, charts, SHAP factors, and case notes. Administrators can manage accounts, review audit events, and see aggregate statistics. No outreach is triggered automatically.
+Students can register, give informed consent, complete PHQ-9, GAD-7, and optional lifestyle forms, review their self-reported scores, use a private browser-based Focus mode, and access support guidance. Individual model indicators and counselor risk summaries remain hidden until artifact provenance and independent governance approval can be verified. Administrators can manage accounts, review audit events, and see aggregate statistics. No outreach is triggered automatically.
 
 ## Architecture
 
@@ -12,13 +12,11 @@ Students can register, give informed consent, complete PHQ-9, GAD-7, and lifesty
 flowchart LR
     A[Student surveys and lifestyle data] --> B[FastAPI validation and consent gate]
     B --> C[(PostgreSQL)]
-    B --> D[ML prediction service]
-    D --> E[Scikit-learn / XGBoost models]
-    D --> F[SHAP explanations]
-    E --> G[Risk indicators and confidence]
-    F --> G
-    G --> H[React + Recharts dashboards]
-    H --> I[Human counselor review]
+    B --> D[Model provenance and approval gate]
+    D -->|unverified or synthetic| E[Prediction unavailable]
+    D -->|approved only| F[Model inference and explanation]
+    F --> G[React + Recharts dashboards]
+    G --> H[Human review]
     H --> J[Admin audit and aggregate statistics]
 ```
 
@@ -183,7 +181,17 @@ $env:PSEUDONYM_SALT = [Convert]::ToBase64String([Security.Cryptography.RandomNum
 Use an approved secret manager or deployment secret store rather than
 committing these values to `.env`, source control, logs, or documentation.
 
-2. Install local dependencies and create the model artifacts before building the image:
+Individualized model outputs are disabled unless the provenance manifest has
+an Ed25519 governance attestation verified with a trusted public key configured
+outside `MODEL_DIR`. Set `MODEL_GOVERNANCE_PUBLIC_KEY_PATH` to the deployment
+managed PEM public-key file. The key must not be stored beside model artifacts;
+missing keys, unsigned manifests, invalid signatures, changed data/artifact
+digests, or mismatched model versions keep predictions disabled. Keep the
+corresponding private signing key offline with the governance authority and
+never place it in the application, model bundle, or repository. Synthetic
+training and demo seed data cannot be approved for individualized predictions.
+
+2. Install local dependencies and create development model artifacts before building the image. The generated synthetic models remain research/demo-only and do not enable individualized output:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
@@ -227,18 +235,19 @@ Open the API at `http://127.0.0.1:8080/docs`. For frontend development, run `cd 
 | POST/DELETE | `/api/consent` | Authenticated student | Give or withdraw consent |
 | POST | `/api/surveys` | Student + consent | Store PHQ-9/GAD-7 totals |
 | POST | `/api/lifestyle` | Student + consent | Store lifestyle context |
-| POST | `/api/predictions/run` | Student + consent | Run ML models and store indicators |
-| GET | `/api/me/summary` | Student + consent | View latest summary, SHAP factors, and changes from the previous check-in |
+| POST | `/api/predictions/run` | Student + consent | Runs only when provenance and governance are verified; otherwise returns `503` without storing a prediction |
+| GET | `/api/me/summary` | Student + consent | View self-reported scores and, only when approved, model indicators |
 | GET | `/api/me/history` | Student + consent | View own history |
 | GET | `/api/me/resources` | Student | View support resources |
 | DELETE | `/api/me/data` | Authenticated student | Delete personal stored data |
-| GET | `/api/counselor/students` | Counselor/admin | Filter consented student indicators |
+| GET | `/api/counselor/students` | Counselor | Filter only consented, provenance-approved model indicators |
 | GET | `/api/counselor/students/{id}` | Counselor/admin | View an individual; creates an audit event |
 | POST | `/api/counselor/students/{id}/notes` | Counselor/admin | Add a case note |
 | POST | `/api/counselor/predictions/{id}/review` | Counselor/admin | Mark a record reviewed |
 | GET/PATCH | `/api/admin/users...` | Admin | Manage accounts and roles |
 | GET | `/api/admin/audit` | Admin | View audit events |
 | GET | `/api/admin/stats` | Admin | View aggregate, pseudonymous statistics |
+| POST | `/api/admin/models/register` | Admin | Register the configured bundle only after provenance and governance approval |
 
 ### Verified Swagger workflow
 
@@ -273,12 +282,10 @@ Open `http://127.0.0.1:8080/docs`, then follow these steps:
    }
    ```
 
-6. Execute `POST /api/predictions/run` with no request body. The response
-   contains `Low`, `Moderate`, or `High` risk indicators, confidence scores,
-   and top explanatory factors.
-7. After a second real check-in, the student summary displays “What changed
-   since your last check-in?” It uses stored submissions only and distinguishes
-   reported-score changes from model risk indicators.
+6. `POST /api/predictions/run` currently returns `503` because the checked-in
+   model bundle has unknown historical training provenance. No individual
+   prediction is generated or stored. The student summary distinguishes
+   self-reported PHQ-9/GAD-7 questionnaire totals from ML predictions.
 
 The survey, lifestyle, and prediction routes require active student consent.
 Submitting survey data before consent returns `403`. Missing or invalid bearer
@@ -320,9 +327,9 @@ The training pipeline:
 4. Compares Logistic Regression, Random Forest, and XGBoost using stratified cross-validation.
 5. Selects the candidate by macro recall, macro F1, and ROC-AUC ordering.
 6. Saves Joblib models, JSON metrics, and confusion-matrix images.
-7. Returns Low, Moderate, or High indicators with the highest class
-   probability and five SHAP factors. Each factor is an association used by
-   the model for that check-in, not evidence of causation.
+7. Writes a provenance manifest beside the model files. Generated synthetic
+   data is labeled `research_demo_only`; external CSV lineage defaults to
+   unverified. Neither output can produce individualized student indicators.
 
 ## Evaluation results
 
@@ -334,7 +341,10 @@ These values are read from `ml/artifacts/metrics.json`, generated from the synth
 | Anxiety | Logistic Regression | 0.8240 | 0.8180 | 0.8465 | 0.8282 | 0.9525 |
 | Depression | Logistic Regression | 0.8600 | 0.8540 | 0.8753 | 0.8611 | 0.9700 |
 
-External validation, calibration, fairness analysis, and clinical validation remain to be verified.
+The reported metrics describe fit to generated synthetic labels only. They are
+not evidence of real-student performance, fairness, calibration, or clinical
+validity. The checked-in legacy model bundle has unknown provenance and is
+blocked from individual use.
 
 ## Ethics and limitations
 
@@ -345,7 +355,7 @@ External validation, calibration, fairness analysis, and clinical validation rem
 - Passwords are bcrypt-hashed and routes use JWT plus role checks.
 - PHQ-9 item 9 or a severe total shows a supportive helpline message immediately.
 - No automatic outreach occurs.
-- Synthetic labels, limited sample realism, possible bias, false positives, false negatives, and absence of external validation limit interpretation.
+- Synthetic labels are rule-derived, not ground truth. Model-generated individual risk claims are disabled until provenance and independent governance approval are verified.
 - Production deployment requires ethics review, institutional approval, secure secret management, retention policy, accessibility review, and verified local support contacts.
 
 ## Future scope

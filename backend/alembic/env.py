@@ -42,6 +42,8 @@ def reconcile_legacy_sqlite_schema(connection) -> None:
         or (difference[0] == "add_table" and difference[1].name == "counselor_student_assignments")
         or (difference[0] == "add_index" and difference[1].table.name == "counselor_student_assignments")
         or (difference[0] == "add_column" and difference[2] == "risk_predictions" and difference[3].name == "consent_event_ids")
+        or (difference[0] == "add_column" and difference[2] == "risk_predictions" and difference[3].name == "model_version")
+        or (difference[0] == "add_column" and difference[2] == "model_registry" and difference[3].name == "provenance_sha256")
         or (difference[0] == "add_column" and difference[2] == "refresh_tokens" and difference[3].name == "family_id")
         or (difference[0] == "add_index" and difference[1].table.name == "refresh_tokens" and difference[1].name == "ix_refresh_tokens_family_id")
         for difference in differences
