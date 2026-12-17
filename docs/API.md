@@ -19,7 +19,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/predict` | Student + active consent | Disabled (`503`) because the embedded model lacks verifiable provenance and governance approval |
 | POST | `/consent` | Student | Give versioned consent; no request body |
 | DELETE | `/consent` | Student | Withdraw consent |
-| DELETE | `/me/data` | Student | Hard-delete personal data |
+| DELETE | `/me/data` | Student | Delete the authenticated student's stored wellbeing, journal, lifestyle, planner, focus, usage, consent and related personal records; revoke refresh sessions and active counselor assignments; retain the login account and deletion/audit history; returns `{ "deleted": true }` only after the database transaction commits |
 | GET | `/me/privacy` | Student | Return consent state and stored-data controls |
 | POST | `/surveys` | Student + consent | Store PHQ-9/GAD-7/lifestyle |
 | GET | `/me/history` | Student + consent | Own survey/prediction history |
