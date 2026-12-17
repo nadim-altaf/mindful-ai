@@ -22,10 +22,7 @@ data class CategoryUsage(
 data class InsightsUiState(
     val totalMinutes: Long = 0L,
     val categoryBreakdown: List<CategoryUsage> = emptyList(),
-    val topApps: List<AppUsage> = emptyList(),
-    val phq9Score: Int? = null,
-    val gad7Score: Int? = null,
-    val clinicalDisclaimer: String = "All insights are educational and non-clinical. For immediate crisis support, contact campus health or configured helplines."
+    val topApps: List<AppUsage> = emptyList()
 )
 
 @HiltViewModel

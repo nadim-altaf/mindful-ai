@@ -14,6 +14,7 @@ import com.mindfulai.studentwellbeing.presentation.common.BottomNavTab
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBottomNavBar
 import com.mindfulai.studentwellbeing.presentation.companion.CompanionScreen
 import com.mindfulai.studentwellbeing.presentation.focus.FocusScreen
+import com.mindfulai.studentwellbeing.presentation.featureavailability.usageInsightsDestination
 import com.mindfulai.studentwellbeing.presentation.home.HomeScreen
 import com.mindfulai.studentwellbeing.presentation.insights.InsightsScreen
 import com.mindfulai.studentwellbeing.presentation.profile.ProfileScreen
@@ -42,7 +43,7 @@ fun MainRootScreen(
                 BottomNavTab.HOME -> {
                     HomeScreen(
                         onNavigateToFocus = { selectedTab = BottomNavTab.FOCUS },
-                        onNavigateToInsights = { selectedTab = BottomNavTab.INSIGHTS },
+                        onNavigateToInsights = { selectedTab = usageInsightsDestination() },
                         onNavigateToCompanion = { selectedTab = BottomNavTab.COMPANION }
                     )
                 }

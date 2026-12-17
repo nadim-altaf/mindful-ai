@@ -44,6 +44,7 @@ import com.mindfulai.studentwellbeing.domain.model.Recommendation
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBadge
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
 import com.mindfulai.studentwellbeing.presentation.common.MindfulTopBar
+import com.mindfulai.studentwellbeing.presentation.featureavailability.AndroidFeatureCopy
 import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -109,7 +110,7 @@ fun HomeScreen(
 
             item {
                 QuickActionRow(
-                    onCheckInClick = onNavigateToInsights,
+                    onUsageInsightsClick = onNavigateToInsights,
                     onFocusClick = onNavigateToFocus,
                     onCompanionClick = onNavigateToCompanion
                 )
@@ -150,7 +151,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(Spacing.xxs))
                             Text(
-                                text = "As you log study sessions or record app usage, your personalized recommendations from campus wellness will appear here.",
+                                text = AndroidFeatureCopy.HOME_RECOMMENDATIONS_EMPTY,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -302,7 +303,7 @@ private fun TodayOverviewCard(
 
 @Composable
 private fun QuickActionRow(
-    onCheckInClick: () -> Unit,
+    onUsageInsightsClick: () -> Unit,
     onFocusClick: () -> Unit,
     onCompanionClick: () -> Unit
 ) {
@@ -311,10 +312,10 @@ private fun QuickActionRow(
         horizontalArrangement = Arrangement.spacedBy(Spacing.s)
     ) {
         QuickActionItem(
-            title = "Check-in",
+            title = AndroidFeatureCopy.USAGE_INSIGHTS_ACTION,
             icon = Icons.Outlined.SelfImprovement,
             modifier = Modifier.weight(1f),
-            onClick = onCheckInClick
+            onClick = onUsageInsightsClick
         )
         QuickActionItem(
             title = "Focus Mode",

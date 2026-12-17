@@ -49,6 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBadge
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
 import com.mindfulai.studentwellbeing.presentation.common.MindfulTopBar
+import com.mindfulai.studentwellbeing.presentation.featureavailability.AndroidFeatureCopy
 import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 
 @Composable
@@ -229,7 +230,7 @@ private fun SafetyDisclaimerBanner() {
             )
             Spacer(modifier = Modifier.width(Spacing.xs))
             Text(
-                text = "MINDFUL AI offers supportive wellness guidance. It is not emergency therapy. In crisis, call your campus safety line.",
+                text = AndroidFeatureCopy.COMPANION_SUPPORT_NOTE,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp

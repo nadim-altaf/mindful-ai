@@ -14,10 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +34,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBadge
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
 import com.mindfulai.studentwellbeing.presentation.common.MindfulTopBar
+import com.mindfulai.studentwellbeing.presentation.featureavailability.AndroidFeatureCopy
 import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 import com.mindfulcampus.guardian.AppUsage
 import com.mindfulcampus.guardian.UsageCategory
@@ -69,7 +67,7 @@ fun InsightsScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Consolidated view of foreground device categories and verified wellness patterns.",
+                    text = AndroidFeatureCopy.INSIGHTS_DESCRIPTION,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -143,7 +141,7 @@ fun InsightsScreen(
                 }
             }
 
-            // Mental Wellbeing Screening Summary
+            // Web-only wellbeing tools are described here without implying Android collection.
             item {
                 MindfulCard(containerColor = MaterialTheme.colorScheme.surface) {
                     Column(modifier = Modifier.padding(Spacing.m)) {
@@ -153,19 +151,19 @@ fun InsightsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Standard Wellness Screenings",
+                                text = AndroidFeatureCopy.WEB_TOOLS_TITLE,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             MindfulBadge(
-                                text = "Confidential",
+                                text = AndroidFeatureCopy.WEB_ONLY_BADGE,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.secondary
                             )
                         }
                         Spacer(modifier = Modifier.height(Spacing.s))
                         Text(
-                            text = "PHQ-9 and GAD-7 are self-reported screening questionnaires. Their scores are not diagnoses or ML-generated predictions.",
+                            text = AndroidFeatureCopy.WEB_TOOLS_DESCRIPTION,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -191,7 +189,7 @@ fun InsightsScreen(
                         )
                         Spacer(modifier = Modifier.padding(start = Spacing.s))
                         Text(
-                            text = state.clinicalDisclaimer,
+                            text = AndroidFeatureCopy.USAGE_DISCLAIMER,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
