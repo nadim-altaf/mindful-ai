@@ -78,6 +78,8 @@ export function Survey() {
     setSaving(true);
     setError("");
     let assessmentSaved = false;
+    let surveyId;
+    let lifestyleId;
     const submission = { saved: false, phq9Total: phqTotal, gad7Total: gadTotal, status: "assessment_only", prediction: null };
     try {
       const initialConsent = (await api.get("/consent")).data;
@@ -86,9 +88,19 @@ export function Survey() {
         return;
       }
 
-      await api.post("/surveys", { phq9_total: phqTotal, gad7_total: gadTotal, phq9_item_9: phq[8] });
+      const { data: surveyRecord } = await api.post("/surveys", {
+        phq9_total: phqTotal,
+        gad7_total: gadTotal,
+        phq9_item_9: phq[8],
+      });
       assessmentSaved = true;
       submission.saved = true;
+      if (!Number.isInteger(surveyRecord?.id) || surveyRecord.id < 1) {
+        submission.status = "submission_id_unavailable";
+        navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+        return;
+      }
+      surveyId = surveyRecord.id;
 
       let currentConsent;
       try {
@@ -119,7 +131,13 @@ export function Survey() {
       }
 
       try {
-        await api.post("/lifestyle", life);
+        const { data: lifestyleRecord } = await api.post("/lifestyle", life);
+        if (!Number.isInteger(lifestyleRecord?.id) || lifestyleRecord.id < 1) {
+          submission.status = "lifestyle_id_unavailable";
+          navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
+          return;
+        }
+        lifestyleId = lifestyleRecord.id;
       } catch (err) {
         submission.status = err.response?.status === 403 ? "lifestyle_withdrawn" : "lifestyle_unconfirmed";
         navigate("/student/summary", { replace: true, state: { assessmentSubmission: submission } });
@@ -144,7 +162,10 @@ export function Survey() {
       }
 
       try {
-        const { data: prediction } = await api.post("/predictions/run");
+        const { data: prediction } = await api.post("/predictions/run", {
+          survey_id: surveyId,
+          lifestyle_id: lifestyleId,
+        });
         if (isValidNewPrediction(prediction)) {
           submission.status = "prediction_generated";
           submission.prediction = prediction;
@@ -225,8 +246,10 @@ function AssessmentSubmissionResult({ submission }) {
   const statusText = {
     lifestyle_not_granted: "Your assessment was saved. Lifestyle details were not sent, and no new prediction was requested because separate lifestyle permission was not granted.",
     lifestyle_not_collected: "Your assessment was saved. Routine details were not collected or sent in this check-in, so no prediction was requested.",
+    submission_id_unavailable: "Your assessment was saved, but its submission ID could not be confirmed. Lifestyle details and prediction were not sent.",
     lifestyle_withdrawn: "Your assessment was saved. Lifestyle permission was no longer active, so those details were not submitted and no new prediction was requested.",
     lifestyle_unconfirmed: "Your assessment was saved. We could not confirm whether the separate lifestyle submission completed, so no prediction was requested.",
+    lifestyle_id_unavailable: "Your assessment and lifestyle details were submitted, but the lifestyle record ID could not be confirmed. No prediction was requested.",
     assessment_withdrawn_before_lifestyle: "Your assessment was saved while permission was active, but assessment permission is now off. Its scores are hidden; lifestyle details were not submitted and no prediction was requested.",
     assessment_withdrawn: "Your assessment was saved while permission was active, but assessment permission is now off. Its scores and any prediction are not shown here.",
     consent_unavailable: "Your assessment was saved. Current permission could not be confirmed, so no lifestyle information or prediction was sent.",
