@@ -32,6 +32,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.mindfulai.studentwellbeing.domain.model.Recommendation
 import com.mindfulai.studentwellbeing.presentation.common.MindfulButton
 import com.mindfulai.studentwellbeing.presentation.common.MindfulTopBar
+import com.mindfulai.studentwellbeing.presentation.featureavailability.AndroidFeatureCopy
 import com.mindfulai.studentwellbeing.presentation.theme.CardSurface
 import com.mindfulai.studentwellbeing.presentation.theme.TealPrimary
 import com.mindfulai.studentwellbeing.presentation.theme.TextSecondary
@@ -118,7 +119,7 @@ fun DashboardScreen(
                             colors = CardDefaults.cardColors(containerColor = CardSurface)
                         ) {
                             Text(
-                                text = "No active recommendations yet. Sync your digital usage or complete an assessment to receive personalized non-clinical insights.",
+                                text = AndroidFeatureCopy.DASHBOARD_RECOMMENDATIONS_EMPTY,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(16.dp)

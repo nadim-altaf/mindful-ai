@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.mindfulai.studentwellbeing.presentation.common.MindfulButton
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
 import com.mindfulai.studentwellbeing.presentation.common.MindfulOutlinedButton
+import com.mindfulai.studentwellbeing.presentation.featureavailability.AndroidFeatureCopy
 import com.mindfulai.studentwellbeing.presentation.theme.Spacing
 
 data class OnboardingStep(
@@ -57,17 +58,17 @@ fun OnboardingScreen(
         listOf(
             OnboardingStep(
                 title = "Understand Your Mind",
-                description = "Reflect on mood, sleep, and academic stress with optional self-reported wellbeing questionnaires. They are not diagnoses or clinically validated predictions.",
+                description = AndroidFeatureCopy.ONBOARDING_WELLBEING,
                 icon = Icons.Outlined.SelfImprovement
             ),
             OnboardingStep(
                 title = "Reclaim Your Focus",
-                description = "Set voluntary screen limits and activate gentle intervention overlays during study and sleep hours.",
+                description = AndroidFeatureCopy.ONBOARDING_FOCUS,
                 icon = Icons.Outlined.Timer
             ),
             OnboardingStep(
                 title = "Your Personal Companion",
-                description = "Engage in grounded non-clinical wellness conversations whenever you feel overwhelmed.",
+                description = AndroidFeatureCopy.ONBOARDING_COMPANION,
                 icon = Icons.Outlined.ChatBubbleOutline
             )
         )
