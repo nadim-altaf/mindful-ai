@@ -8,22 +8,75 @@ import com.mindfulai.studentwellbeing.domain.model.ConsentChoices
 import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.work.ExistingPeriodicWorkPolicy
 
 class GuardianUploadConsentTest {
     @Test fun usageQueriesAreSkippedUnlessStrictGuardianEnforcementCanAct() {
-        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.OFF, true, true))
-        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, false, true))
-        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, false))
-        assertTrue(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.OFF, true, true, true, false))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, false, true, true, false))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, false, true, false))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true, false, false))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true, true, true))
+        assertTrue(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true, true, false))
+    }
+
+    @Test fun usageStatsRepositoryDoesNotQueryThePlatformWithoutUsageAccess() {
+        val context = mockk<Context>(relaxed = true)
+        mockkObject(GuardianPreferences)
+        try {
+            every { GuardianPreferences.hasUsageAccess(context) } returns false
+            every { GuardianPreferences.isDataDeletionPending(context) } returns false
+
+            val snapshot = UsageStatsRepository(context).today()
+
+            assertTrue(snapshot.apps.isEmpty())
+            assertEquals(0L, snapshot.totalMinutes)
+            verify(exactly = 0) { context.getSystemService(Context.USAGE_STATS_SERVICE) }
+        } finally {
+            unmockkObject(GuardianPreferences)
+        }
+    }
+
+    @Test fun usageCollectionAndSyncRequirePermissionConsentAndNoDeletionGate() {
+        assertFalse(GuardianPreferences.mayReadUsage(hasUsageAccess = false, deletionPending = false))
+        assertFalse(GuardianPreferences.mayReadUsage(hasUsageAccess = true, deletionPending = true))
+        assertTrue(GuardianPreferences.mayReadUsage(hasUsageAccess = true, deletionPending = false))
+
+        assertFalse(GuardianPreferences.mayRunSync(true, true, true, true, true))
+        assertFalse(GuardianPreferences.mayRunSync(false, false, true, true, true))
+        assertFalse(GuardianPreferences.mayRunSync(false, true, false, true, true))
+        assertFalse(GuardianPreferences.mayRunSync(false, true, true, false, true))
+        assertFalse(GuardianPreferences.mayRunSync(false, true, true, true, false))
+        assertTrue(GuardianPreferences.mayRunSync(false, true, true, true, true))
+    }
+
+    @Test fun periodicSyncRequiresExplicitGuardianEnablementAndUniqueWorkUsesOneName() {
+        assertFalse(GuardianPreferences.mayScheduleSync(false, true, true, true, guardianEnabled = false))
+        assertTrue(GuardianPreferences.mayScheduleSync(false, true, true, true, guardianEnabled = true))
+        assertEquals("guardian-usage-sync", ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
+        assertEquals(ExistingPeriodicWorkPolicy.UPDATE, GuardianPreferences.PERIODIC_SYNC_EXISTING_POLICY)
+        assertEquals(6L, GuardianPreferences.PERIODIC_SYNC_INTERVAL_HOURS)
+    }
+
+    @Test fun transientRetryCountIsCappedBeforeTheNextPeriodicRun() {
+        assertTrue(GuardianPreferences.shouldRetryTransientFailure(0))
+        assertTrue(GuardianPreferences.shouldRetryTransientFailure(2))
+        assertFalse(GuardianPreferences.shouldRetryTransientFailure(GuardianPreferences.MAX_TRANSIENT_RETRIES))
+        assertFalse(GuardianPreferences.shouldRetryTransientFailure(-1))
     }
 
     @Test fun guardianUploadIsSkippedAfterWithdrawalAndPeriodicWorkIsCancelled() = runTest {
@@ -56,10 +109,10 @@ class GuardianUploadConsentTest {
     }
 
     @Test fun deletionPendingBlocksGuardianSyncEvenIfStaleConsentIsStillPresent() {
-        assertFalse(GuardianPreferences.mayRunSync(deletionPending = true, deviceUsageConsent = true))
-        assertFalse(GuardianPreferences.mayRunSync(deletionPending = true, deviceUsageConsent = false))
-        assertTrue(GuardianPreferences.mayRunSync(deletionPending = false, deviceUsageConsent = true))
-        assertFalse(GuardianPreferences.mayRunSync(deletionPending = false, deviceUsageConsent = false))
+        assertFalse(GuardianPreferences.mayRunSync(true, true, true, true))
+        assertFalse(GuardianPreferences.mayRunSync(true, false, true, true))
+        assertTrue(GuardianPreferences.mayRunSync(false, true, true, true))
+        assertFalse(GuardianPreferences.mayRunSync(false, false, true, true))
     }
 
     @Test fun deletingDataCancelsPeriodicWorkAndAnInFlightGuardianUpload() = runTest {

@@ -18,7 +18,13 @@ class GuardianAccessibilityService : AccessibilityService() {
         val mode = GuardianPreferences.mode(this)
         val strictMode = GuardianPreferences.strictMode(this)
         val selected = GuardianPreferences.blockedPackages(this).contains(packageName)
-        if (!GuardianPreferences.shouldQueryUsageForEnforcement(mode, strictMode, selected)) {
+        if (!GuardianPreferences.shouldQueryUsageForEnforcement(
+                mode = mode,
+                strictMode = strictMode,
+                packageIsSelected = selected,
+                hasUsageAccess = GuardianPreferences.hasUsageAccess(this),
+                deletionPending = GuardianPreferences.isDataDeletionPending(this)
+            )) {
             removeOverlay()
             return
         }
@@ -33,6 +39,11 @@ class GuardianAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() = removeOverlay()
+
+    override fun onDestroy() {
+        removeOverlay()
+        super.onDestroy()
+    }
 
     private fun showOverlay(packageName: String) {
         if (overlay != null) return

@@ -9,7 +9,7 @@
 | FastAPI | `/api` routes expose auth, consent, surveys/lifestyle, predictions, device usage, Companion, planner, counselor and admin operations. | Dependencies verify session/role; handlers enforce ownership, explicit assignments and consent; model registry/provenance gates individualized output. | Isolated TestClient API tests use a per-test in-memory SQLite database and cover auth, consent, exact prediction binding, deletion and authorization. Migration tests use temporary databases. |
 | Database / migrations | SQLAlchemy models and Alembic migrations; tests use isolated in-memory or temporary SQLite databases. Production is configured separately. | User ownership and foreign-key constraints; consent and prediction lineage are persisted server-side. | Backend API and migration suites. No project development or production database is used by these tests. |
 | ML governance | FastAPI checks registered model state; ML loader verifies signed provenance and artifact snapshots before deserialization. | Synthetic/unknown models cannot generate individualized student predictions. | ML provenance, tamper, safety-gate and backend prediction tests. |
-| Guardian | Android UsageStats/AccessibilityService collects local usage and WorkManager synchronizes permitted records to FastAPI. | Runtime Android permissions, explicit device-usage consent, deletion-pending state and upload-time rechecks. | JVM tests cover pure policy/worker upload gates. OS permission behavior and background scheduling need device validation. |
+| Guardian | Android UsageStats/AccessibilityService collects local usage; the current in-app Guardian screen uses explicit foreground sync. A legacy periodic Worker is gated and tested separately. | Runtime Usage Access, optional AccessibilityService enablement, explicit device-usage consent and deletion-pending checks. | JVM tests cover policy gates. Android instrumentation runs on a hosted emulator; permission UI, Doze, OEM battery policy, reboot and physical background behavior still need a real-device session. |
 
 ### API route and payload contract checks
 
@@ -48,12 +48,12 @@ Run it with:
 python -m pytest backend/tests/test_client_api_contracts.py backend/tests/test_client_payload_contracts.py -q
 ```
 
-CI reports the backend/ML regression suite, API route contracts, and API payload
-contracts as separate steps. Frontend Vitest/build and Android JVM tests/debug
-build remain separate jobs. The repository has no configured browser automation
-runner, Android emulator, or connected-device job, so no browser/device E2E result
-is claimed by those jobs. A separate `Browser-to-backend E2E` CI job runs the real
-React app and FastAPI process together in Chromium.
+CI reports backend/ML regression, API route/payload contracts, frontend
+Vitest/build, Android JVM tests/debug build, Android emulator instrumentation,
+and browser E2E as independently visible jobs. Emulator instrumentation proves
+only the tests run in that emulator image; it is not evidence of manufacturer-
+specific physical behavior. The separate `Browser-to-backend E2E` job runs the
+real React app and FastAPI process together in Chromium.
 
 ### Real browser-to-backend E2E
 
@@ -114,7 +114,9 @@ device battery behavior still require manual device validation.
   failure and device cleanup/recovery behavior.
 - **Guardian:** Android unit tests cover consent/deletion gates and upload policy;
   OS-level Usage Access, AccessibilityService, WorkManager and manufacturer power
-  management cannot be fully represented by the JVM test suite.
+  management cannot be fully represented by the JVM test suite. See
+  [Android device validation](PHASE_6_ANDROID_DEVICE_VALIDATION.md) for the
+  emulator evidence and physical-device checklist.
 - **Counselor access:** backend tests cover explicit assignment, ownership,
   revocation and role boundaries. The web counselor UI consumes those APIs.
 

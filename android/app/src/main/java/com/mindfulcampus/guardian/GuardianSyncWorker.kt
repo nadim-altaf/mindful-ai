@@ -19,15 +19,10 @@ class GuardianSyncWorker(
     override suspend fun doWork(): Result {
         val appPreferences = AppPreferences(applicationContext)
         val cloudAccess = ConsentAwareCloudAccess(applicationContext, appPreferences)
-        if (!GuardianPreferences.mayRunSync(
-                GuardianPreferences.isDataDeletionPending(applicationContext),
-                cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
-            )) return Result.success()
         val tokenStore = TokenStore(applicationContext)
-        if (tokenStore.get() == null) return Result.success()
+        if (!mayRunGuardianSync(cloudAccess, tokenStore.get() != null)) return Result.success()
 
         return try {
-            val snapshot = UsageStatsRepository(applicationContext).today()
             val api = GuardianApiFactory.create(applicationContext)
             val consent = try {
                 api.consent()
@@ -41,14 +36,20 @@ class GuardianSyncWorker(
                 cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
                 return Result.success()
             }
+            // Consent and runtime permissions are rechecked before local usage is queried.
+            if (!mayRunGuardianSync(cloudAccess, tokenStore.get() != null)) return Result.success()
+            val snapshot = UsageStatsRepository(applicationContext).today()
             withGuardianUploadConsent(cloudAccess) {
+                if (!mayRunGuardianSync(cloudAccess, tokenStore.get() != null)) {
+                    throw ConsentRequiredException()
+                }
                 try {
                     api.uploadUsage(snapshot.toPayload())
                 } catch (error: retrofit2.HttpException) {
                     if (error.code() != 401) throw error
                     val refresh = tokenStore.getRefresh() ?: return@withGuardianUploadConsent
                     tokenStore.save(api.refresh(RefreshRequest(refresh)))
-                    if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) return@withGuardianUploadConsent
+                    if (!mayRunGuardianSync(cloudAccess, tokenStore.get() != null)) return@withGuardianUploadConsent
                     currentCoroutineContext().ensureActive()
                     api.uploadUsage(snapshot.toPayload())
                 }
@@ -61,10 +62,10 @@ class GuardianSyncWorker(
                     Result.success()
                 }
                 error.code() in 400..499 -> Result.success()
-                else -> Result.retry()
+                else -> if (GuardianPreferences.shouldRetryTransientFailure(runAttemptCount)) Result.retry() else Result.success()
             }
         } catch (_: java.io.IOException) {
-            Result.retry()
+            if (GuardianPreferences.shouldRetryTransientFailure(runAttemptCount)) Result.retry() else Result.success()
         } catch (_: ConsentRequiredException) {
             // Consent was withdrawn after the initial check; do not retry or upload.
             Result.success()
@@ -73,6 +74,17 @@ class GuardianSyncWorker(
         }
     }
 }
+
+private suspend fun GuardianSyncWorker.mayRunGuardianSync(
+    cloudAccess: ConsentAwareCloudAccess,
+    hasSession: Boolean
+): Boolean = GuardianPreferences.mayRunSync(
+    deletionPending = GuardianPreferences.isDataDeletionPending(applicationContext),
+    deviceUsageConsent = cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE),
+    hasUsageAccess = GuardianPreferences.hasUsageAccess(applicationContext),
+    hasSession = hasSession,
+    guardianEnabled = GuardianPreferences.mode(applicationContext) != GuardianMode.OFF
+)
 
 internal suspend fun <T> withGuardianUploadConsent(
     cloudAccess: ConsentAwareCloudAccess,

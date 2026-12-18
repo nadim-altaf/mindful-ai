@@ -1,10 +1,8 @@
 package com.mindfulcampus.guardian
 
 import android.app.Application
-import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
-import android.os.Process
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,10 +10,11 @@ import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
 import com.mindfulai.studentwellbeing.core.datastore.AppPreferences
 import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
 import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.BackoffPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,10 +57,12 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             if (GuardianPreferences.isDataDeletionPending(context)) {
+                WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
                 _state.value = _state.value.copy(mode = GuardianMode.OFF, message = "Monitoring is disabled while confirmed deletion cleanup is incomplete.")
                 return@launch
             }
             if (!hasUsageAccess()) {
+                WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
                 _state.value = _state.value.copy(message = "Usage access is required before reading app time.")
                 return@launch
             }
@@ -74,8 +75,17 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             _state.value = _state.value.copy(mode = GuardianMode.OFF, message = "Monitoring is disabled while confirmed deletion cleanup is incomplete.")
             return
         }
+        if (mode != GuardianMode.OFF && !hasUsageAccess()) {
+            _state.value = _state.value.copy(message = "Grant Usage Access in Android Settings before enabling Guardian monitoring.")
+            return
+        }
         GuardianPreferences.setMode(context, mode)
         _state.value = _state.value.copy(mode = mode)
+        if (mode == GuardianMode.OFF) {
+            WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
+        } else if (_state.value.consentActive == true && hasUsageAccess()) {
+            viewModelScope.launch(Dispatchers.IO) { scheduleSync(consentGranted = true) }
+        }
     }
 
     fun setStrict(enabled: Boolean) {
@@ -115,13 +125,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 tokenStore.save(response)
                 val deviceUsageGranted = api.consent().purposes[ConsentPurpose.DEVICE_USAGE.wireValue]?.granted == true
                 val locallyConsented = cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
-                if (deviceUsageGranted && locallyConsented) scheduleSync()
-                else cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
+                if (deviceUsageGranted && locallyConsented && hasUsageAccess() && GuardianPreferences.mode(context) != GuardianMode.OFF) {
+                    scheduleSync(consentGranted = true)
+                } else {
+                    WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
+                    if (!deviceUsageGranted) cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
+                }
                 _state.value = _state.value.copy(
                     isLoggedIn = true,
                     consentActive = deviceUsageGranted && locallyConsented,
-                    message = if (deviceUsageGranted && locallyConsented) {
+                    message = if (deviceUsageGranted && locallyConsented && hasUsageAccess() && GuardianPreferences.mode(context) != GuardianMode.OFF) {
                         "Connected. Aggregate sync is enabled by your active consent."
+                    } else if (!hasUsageAccess()) {
+                        "Connected. Grant Usage Access and choose a Guardian mode before periodic sync can start."
+                    } else if (GuardianPreferences.mode(context) == GuardianMode.OFF) {
+                        "Connected. Choose a Guardian mode to enable periodic sync; manual local use remains available."
                     } else {
                         "Connected. Give consent in the web platform before syncing usage."
                     }
@@ -222,13 +240,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
 
     private fun hasUsageAccess(): Boolean {
-        val manager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = manager.checkOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS,
-            Process.myUid(),
-            context.packageName
-        )
-        return mode == AppOpsManager.MODE_ALLOWED
+        return GuardianPreferences.hasUsageAccess(context)
     }
 
     private suspend fun uploadWithRefresh(snapshot: UsageSnapshot) {
@@ -259,18 +271,25 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun scheduleSync() {
-        if (GuardianPreferences.isDataDeletionPending(context)) return
-        val request = PeriodicWorkRequestBuilder<GuardianSyncWorker>(6, TimeUnit.HOURS)
+    private suspend fun scheduleSync(consentGranted: Boolean) {
+        if (!GuardianPreferences.mayScheduleSync(
+                deletionPending = GuardianPreferences.isDataDeletionPending(context),
+                deviceUsageConsent = consentGranted && cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE),
+                hasUsageAccess = hasUsageAccess(),
+                hasSession = tokenStore.get() != null,
+                guardianEnabled = GuardianPreferences.mode(context) != GuardianMode.OFF
+            )) return
+        val request = PeriodicWorkRequestBuilder<GuardianSyncWorker>(GuardianPreferences.PERIODIC_SYNC_INTERVAL_HOURS, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
             )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            GuardianPreferences.PERIODIC_SYNC_EXISTING_POLICY,
             request
         )
     }

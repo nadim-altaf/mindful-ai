@@ -1,16 +1,12 @@
 package com.mindfulai.studentwellbeing.presentation.focus
 
-import android.app.AppOpsManager
 import android.content.Context
-import android.os.Process
-import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mindfulai.studentwellbeing.core.common.Resource
 import com.mindfulai.studentwellbeing.domain.model.DeviceUsageSummary
 import com.mindfulai.studentwellbeing.domain.repository.UsageRepository
 import com.mindfulcampus.guardian.AppUsage
-import com.mindfulcampus.guardian.GuardianAccessibilityService
 import com.mindfulcampus.guardian.GuardianMode
 import com.mindfulcampus.guardian.GuardianPreferences
 import com.mindfulcampus.guardian.UsageStatsRepository
@@ -35,7 +31,8 @@ data class FocusUiState(
     val socialMinutes: Long = 0L,
     val isSyncing: Boolean = false,
     val syncMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val deletionPending: Boolean = false
 )
 
 @HiltViewModel
@@ -55,11 +52,12 @@ class FocusViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
-            val hasUsage = checkUsageStatsPermission()
+            val deletionPending = GuardianPreferences.isDataDeletionPending(context)
+            val hasUsage = GuardianPreferences.hasUsageAccess(context) && !deletionPending
             val hasAccessibility = checkAccessibilityPermission()
             val mode = GuardianPreferences.mode(context)
             val strict = GuardianPreferences.strictMode(context)
-            val usageSummary = if (hasUsage) usageStatsRepo.today() else null
+            val usageSummary = if (GuardianPreferences.mayReadUsage(hasUsage, deletionPending)) usageStatsRepo.today() else null
 
             _uiState.update {
                 it.copy(
@@ -69,18 +67,41 @@ class FocusViewModel @Inject constructor(
                     isStrictMode = strict,
                     monitoredApps = usageSummary?.apps.orEmpty(),
                     totalMinutes = usageSummary?.totalMinutes ?: 0L,
-                    socialMinutes = usageSummary?.socialMinutes ?: 0L
+                    socialMinutes = usageSummary?.socialMinutes ?: 0L,
+                    deletionPending = deletionPending,
+                    errorMessage = if (deletionPending) "Monitoring and sync are disabled while confirmed deletion cleanup is incomplete." else null
                 )
             }
         }
     }
 
     fun setMode(mode: GuardianMode) {
+        if (GuardianPreferences.isDataDeletionPending(context)) {
+            _uiState.update { it.copy(deletionPending = true, activeMode = GuardianMode.OFF, errorMessage = "Monitoring is disabled while confirmed deletion cleanup is incomplete.") }
+            return
+        }
+        if (mode != GuardianMode.OFF && !GuardianPreferences.hasUsageAccess(context)) {
+            _uiState.update { it.copy(hasUsageAccess = false, errorMessage = "Grant Usage Access in Android Settings before enabling Guardian monitoring.") }
+            return
+        }
         GuardianPreferences.setMode(context, mode)
         _uiState.update { it.copy(activeMode = mode) }
     }
 
     fun setStrictMode(enabled: Boolean) {
+        if (enabled && (GuardianPreferences.isDataDeletionPending(context) ||
+                !GuardianPreferences.hasUsageAccess(context) || !checkAccessibilityPermission() || GuardianPreferences.mode(context) == GuardianMode.OFF)) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = if (it.deletionPending || GuardianPreferences.isDataDeletionPending(context)) {
+                        "Strict mode is disabled while confirmed deletion cleanup is incomplete."
+                    } else {
+                        "Choose a Guardian mode and enable Usage Access and the Accessibility service before enabling Strict mode."
+                    }
+                )
+            }
+            return
+        }
         GuardianPreferences.setStrictMode(context, enabled)
         _uiState.update { it.copy(isStrictMode = enabled) }
     }
@@ -95,7 +116,11 @@ class FocusViewModel @Inject constructor(
 
     fun syncUsageSummary() {
         val state = _uiState.value
-        if (!state.hasUsageAccess) {
+        if (GuardianPreferences.isDataDeletionPending(context)) {
+            _uiState.update { it.copy(deletionPending = true, isSyncing = false, errorMessage = "Usage sync is blocked while confirmed deletion cleanup is incomplete.") }
+            return
+        }
+        if (!GuardianPreferences.hasUsageAccess(context) || !state.hasUsageAccess) {
             _uiState.update { it.copy(errorMessage = "Usage access permission required to capture and sync usage.") }
             return
         }
@@ -134,22 +159,7 @@ class FocusViewModel @Inject constructor(
         }
     }
 
-    private fun checkUsageStatsPermission(): Boolean {
-        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-        val mode = appOps.checkOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS,
-            Process.myUid(),
-            context.packageName
-        )
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
-
     private fun checkAccessibilityPermission(): Boolean {
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabledServices.contains(context.packageName) &&
-                enabledServices.contains(GuardianAccessibilityService::class.java.simpleName)
+        return GuardianPreferences.hasAccessibilityServiceEnabled(context)
     }
 }
