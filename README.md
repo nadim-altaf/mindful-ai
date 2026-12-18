@@ -235,7 +235,7 @@ Open the API at `http://127.0.0.1:8080/docs`. For frontend development, run `cd 
 | POST/DELETE | `/api/consent` | Authenticated student | Give or withdraw consent |
 | POST | `/api/surveys` | Student + consent | Store PHQ-9/GAD-7 totals |
 | POST | `/api/lifestyle` | Student + consent | Store lifestyle context |
-| POST | `/api/predictions/run` | Student + consent | Runs only when provenance and governance are verified; otherwise returns `503` without storing a prediction |
+| POST | `/api/predictions/run` | Student + assessment and lifestyle consent | Requires the `survey_id` and `lifestyle_id` returned for the same check-in; uses only those authenticated-user records. Runs only when provenance and governance are verified; otherwise returns `503` without storing a prediction |
 | GET | `/api/me/summary` | Student + consent | View self-reported scores and, only when approved, model indicators |
 | GET | `/api/me/history` | Student + consent | View own history |
 | GET | `/api/me/resources` | Student | View support resources |

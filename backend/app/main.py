@@ -38,6 +38,7 @@ from .schemas import (
     PasswordResetConfirm,
     PasswordResetRequest,
     PredictionResponse,
+    PredictionRunRequest,
     RefreshResponse,
     RegisterRequest,
     SurveyRequest,
@@ -893,11 +894,7 @@ def submit_lifestyle(payload: LifestyleRequest, user: StudentUser, db: Session =
     return {"id": lifestyle.id}
 
 
-def latest_inputs(db: Session, user_id: int) -> dict:
-    survey = db.scalar(select(SurveyResponse).where(SurveyResponse.user_id == user_id).order_by(SurveyResponse.submitted_at.desc()))
-    lifestyle = db.scalar(select(LifestyleLog).where(LifestyleLog.user_id == user_id).order_by(LifestyleLog.submitted_at.desc()))
-    if survey is None or lifestyle is None:
-        raise HTTPException(status_code=400, detail="Submit both a survey and lifestyle record first.")
+def prediction_inputs(survey: SurveyResponse, lifestyle: LifestyleLog) -> dict:
     return {
         "phq9_total": survey.phq9_total, "gad7_total": survey.gad7_total,
         "sleep_hours": lifestyle.sleep_hours, "social_activity_per_week": lifestyle.social_activity_per_week,
@@ -955,15 +952,29 @@ def numeric_change(name: str, current: float, previous: float) -> dict:
 
 
 @app.post("/api/predictions/run", response_model=PredictionResponse)
-def run_prediction(user: StudentUser, db: Session = Depends(get_db)) -> dict:
+def run_prediction(
+    payload: PredictionRunRequest,
+    user: StudentUser,
+    db: Session = Depends(get_db),
+) -> dict:
     require_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    survey = db.scalar(select(SurveyResponse).where(
+        SurveyResponse.id == payload.survey_id,
+        SurveyResponse.user_id == user.id,
+    ))
+    lifestyle = db.scalar(select(LifestyleLog).where(
+        LifestyleLog.id == payload.lifestyle_id,
+        LifestyleLog.user_id == user.id,
+    ))
+    if survey is None or lifestyle is None:
+        raise HTTPException(status_code=404, detail="Check-in records not found.")
     model_status = model_safety_status(Path(settings.model_dir))
     if not active_registered_model_matches(db, model_status):
         raise HTTPException(
             status_code=503,
             detail="No active registered model with verified provenance and governance approval is available.",
         )
-    inputs = latest_inputs(db, user.id)
+    inputs = prediction_inputs(survey, lifestyle)
     result = run_ml(inputs)
     current_status = model_safety_status(Path(settings.model_dir))
     if (

@@ -28,7 +28,7 @@ All routes are under `/api`. Access tokens are sent as `Authorization: Bearer <t
 | POST | `/me/device-usage` | Student + consent | Store explicitly synced aggregate Android usage |
 | GET | `/me/recommendations` | Student + consent | Return personalized non-clinical suggestions |
 | POST | `/me/assistant` | Student + consent | Return bounded supportive guidance or urgent support information |
-| POST | `/predictions/run` | Student + consent | Run only a provenance-verified, governance-approved model; currently returns `503` without storing an output |
+| POST | `/predictions/run` | Student + both assessment and lifestyle consent | Requires `{ "survey_id": <id>, "lifestyle_id": <id> }` from the same check-in submission; loads both records only for the authenticated user and never selects latest records implicitly. Runs only a provenance-verified, governance-approved model; otherwise returns `503` without storing an output. |
 | GET | `/counselor/students` | Counselor/admin | Filter pseudonymous students |
 | GET | `/counselor/students/{id}` | Counselor/admin | Audited individual view |
 | POST | `/counselor/students/{id}/reveal` | Counselor/admin | Audited identity reveal with reason |

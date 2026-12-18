@@ -88,6 +88,21 @@ def grant_all(client, headers):
     }})
 
 
+def request_prediction(client, headers, survey_id, lifestyle_id):
+    return client.post(
+        "/api/predictions/run",
+        headers=headers,
+        json={"survey_id": survey_id, "lifestyle_id": lifestyle_id},
+    )
+
+
+def submit_check_in_records(client, headers, survey, lifestyle):
+    survey_response = client.post("/api/surveys", headers=headers, json=survey)
+    lifestyle_response = client.post("/api/lifestyle", headers=headers, json=lifestyle)
+    assert survey_response.status_code == lifestyle_response.status_code == 200
+    return survey_response.json()["id"], lifestyle_response.json()["id"]
+
+
 def test_registration_login_and_role_restriction(client):
     token = register(client)
     login = client.post("/api/auth/login", json={"email": "student@example.com", "password": "password123"})
@@ -131,15 +146,16 @@ def test_swagger_oauth2_form_login_and_protected_endpoint(client):
     assert form_login.status_code == 200
     oauth_token = form_login.json()["access_token"]
     assert oauth_token
-    assert client.post("/api/predictions/run").status_code == 401
+    assert client.post("/api/predictions/run", json={"survey_id": 1, "lifestyle_id": 1}).status_code == 401
     headers = auth(oauth_token)
     assert grant_all(client, headers).status_code == 200
-    assert client.post(
+    survey_response = client.post(
         "/api/surveys",
         json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0},
         headers=headers,
-    ).status_code == 200
-    assert client.post(
+    )
+    assert survey_response.status_code == 200
+    lifestyle_response = client.post(
         "/api/lifestyle",
         json={
             "sleep_hours": 7,
@@ -150,8 +166,9 @@ def test_swagger_oauth2_form_login_and_protected_endpoint(client):
             "year_of_study": 2,
         },
         headers=headers,
-    ).status_code == 200
-    blocked = client.post("/api/predictions/run", headers=headers)
+    )
+    assert lifestyle_response.status_code == 200
+    blocked = request_prediction(client, headers, survey_response.json()["id"], lifestyle_response.json()["id"])
     assert blocked.status_code == 503
     assert "provenance" in blocked.json()["detail"] or "demo-only" in blocked.json()["detail"]
     summary = client.get("/api/me/summary", headers=headers)
@@ -179,15 +196,13 @@ def test_summary_reports_real_changes_after_second_checkin(client):
         "stress_level": 3,
         "year_of_study": 2,
     }
-    assert client.post("/api/surveys", json=survey, headers=headers).status_code == 200
-    assert client.post("/api/lifestyle", json=lifestyle, headers=headers).status_code == 200
-    assert client.post("/api/predictions/run", headers=headers).status_code == 503
+    first_survey_id, first_lifestyle_id = submit_check_in_records(client, headers, survey, lifestyle)
+    assert request_prediction(client, headers, first_survey_id, first_lifestyle_id).status_code == 503
     survey["phq9_total"] = 10
     lifestyle["sleep_hours"] = 5
     lifestyle["stress_level"] = 5
-    assert client.post("/api/surveys", json=survey, headers=headers).status_code == 200
-    assert client.post("/api/lifestyle", json=lifestyle, headers=headers).status_code == 200
-    assert client.post("/api/predictions/run", headers=headers).status_code == 503
+    second_survey_id, second_lifestyle_id = submit_check_in_records(client, headers, survey, lifestyle)
+    assert request_prediction(client, headers, second_survey_id, second_lifestyle_id).status_code == 503
     summary = client.get("/api/me/summary", headers=headers)
     assert summary.status_code == 200
     changes = summary.json()["changes"]
@@ -491,7 +506,7 @@ def test_protected_purpose_endpoint_matrix_rejects_when_off(client):
     preferences = {"available_start": "09:00", "available_end": "17:00", "break_minutes": 10, "commitments": []}
     for method, path, body in [
         ("post", "/api/surveys", survey), ("post", "/api/predict", {"mood": 3, "stress": 2, "sleep": 2, "connection": 2, "habits": 2}),
-        ("post", "/api/lifestyle", lifestyle), ("post", "/api/predictions/run", None),
+        ("post", "/api/lifestyle", lifestyle), ("post", "/api/predictions/run", {"survey_id": 1, "lifestyle_id": 1}),
         ("get", "/api/me/summary", None), ("get", "/api/me/history", None),
         ("get", "/api/me/recommendations", None), ("get", "/api/me/intelligence", None),
         ("post", "/api/me/device-usage", usage), ("get", "/api/me/guardian/settings", None),
@@ -537,9 +552,13 @@ def test_prediction_lineage_is_hidden_from_student_and_counselor_after_withdrawa
     with client.session_factory() as session:
         session.add(active_test_model())
         session.commit()
-    assert client.post("/api/surveys", headers=student_headers, json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0}).status_code == 200
-    assert client.post("/api/lifestyle", headers=student_headers, json={"sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80, "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2}).status_code == 200
-    assert client.post("/api/predictions/run", headers=student_headers).status_code == 200
+    survey_id, lifestyle_id = submit_check_in_records(
+        client,
+        student_headers,
+        {"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0},
+        {"sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80, "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2},
+    )
+    assert request_prediction(client, student_headers, survey_id, lifestyle_id).status_code == 200
     assert client.get("/api/me/summary", headers=student_headers).json()["latest_prediction"] is not None
     with client.session_factory() as session:
         student_id = session.scalar(select(User.id).where(User.email == "lineage-student@example.com"))
@@ -558,6 +577,104 @@ def test_prediction_lineage_is_hidden_from_student_and_counselor_after_withdrawa
     # A new grant has a new event ID and does not resurrect the prior result.
     assert client.patch("/api/consent/journal_lifestyle", headers=student_headers, json={"granted": True}).status_code == 200
     assert client.get("/api/me/summary", headers=student_headers).json()["latest_prediction"] is None
+
+
+def test_prediction_uses_exact_interleaved_check_in_records(client, monkeypatch):
+    headers = auth(register(client, "bound-prediction@example.com"))
+    assert grant_all(client, headers).status_code == 200
+    captured_inputs = []
+    monkeypatch.setattr(main_module, "run_ml", lambda inputs: captured_inputs.append(inputs) or {
+        "stress_risk": {"risk_level": "Low", "confidence": 0.8, "top_factors": []},
+        "anxiety_risk": {"risk_level": "Low", "confidence": 0.8, "top_factors": []},
+        "depression_risk": {"risk_level": "Low", "confidence": 0.8, "top_factors": []},
+    })
+    monkeypatch.setattr(main_module, "model_safety_status", approved_test_model_status)
+    with client.session_factory() as session:
+        session.add(active_test_model())
+        session.commit()
+
+    first_survey, first_lifestyle = submit_check_in_records(
+        client, headers,
+        {"phq9_total": 3, "gad7_total": 2, "phq9_item_9": 0},
+        {"sleep_hours": 8, "social_activity_per_week": 1, "attendance_percentage": 90,
+         "gpa_trend": "stable", "stress_level": 2, "year_of_study": 1},
+    )
+    # A later check-in is interleaved before the earlier pair is used.
+    submit_check_in_records(
+        client, headers,
+        {"phq9_total": 18, "gad7_total": 16, "phq9_item_9": 0},
+        {"sleep_hours": 4, "social_activity_per_week": 6, "attendance_percentage": 60,
+         "gpa_trend": "declining", "stress_level": 5, "year_of_study": 3},
+    )
+
+    response = request_prediction(client, headers, first_survey, first_lifestyle)
+    assert response.status_code == 200
+    assert captured_inputs == [{
+        "phq9_total": 3, "gad7_total": 2,
+        "sleep_hours": 8, "social_activity_per_week": 1,
+        "attendance_percentage": 90, "gpa_trend": "stable",
+        "stress_level": 2, "year_of_study": 1,
+        "phq9_item_9": 0,
+    }]
+
+
+def test_prediction_rejects_missing_invalid_and_other_users_records(client, monkeypatch):
+    owner_headers = auth(register(client, "prediction-owner@example.com"))
+    other_headers = auth(register(client, "prediction-other@example.com"))
+    assert grant_all(client, owner_headers).status_code == 200
+    assert grant_all(client, other_headers).status_code == 200
+    owner_ids = submit_check_in_records(
+        client, owner_headers,
+        {"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0},
+        {"sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80,
+         "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2},
+    )
+    other_ids = submit_check_in_records(
+        client, other_headers,
+        {"phq9_total": 5, "gad7_total": 4, "phq9_item_9": 0},
+        {"sleep_hours": 6, "social_activity_per_week": 3, "attendance_percentage": 75,
+         "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2},
+    )
+    ml_called = False
+
+    def unexpected_ml_call(_inputs):
+        nonlocal ml_called
+        ml_called = True
+        raise AssertionError("ML must not run for invalid or foreign records")
+
+    monkeypatch.setattr(main_module, "run_ml", unexpected_ml_call)
+    assert client.post("/api/predictions/run", headers=owner_headers).status_code == 422
+    assert request_prediction(client, owner_headers, 0, owner_ids[1]).status_code == 422
+    assert request_prediction(client, owner_headers, 999999, owner_ids[1]).status_code == 404
+    assert request_prediction(client, owner_headers, other_ids[0], owner_ids[1]).status_code == 404
+    assert request_prediction(client, owner_headers, owner_ids[0], other_ids[1]).status_code == 404
+    assert ml_called is False
+
+
+def test_prediction_rechecks_both_consents_before_generation(client, monkeypatch):
+    ml_called = False
+
+    def unexpected_ml_call(_inputs):
+        nonlocal ml_called
+        ml_called = True
+        raise AssertionError("ML must not run without both consent purposes")
+
+    monkeypatch.setattr(main_module, "run_ml", unexpected_ml_call)
+    for email, revoked_purpose in [
+        ("prediction-assessment-withdrawn@example.com", "wellbeing_assessments"),
+        ("prediction-lifestyle-withdrawn@example.com", "journal_lifestyle"),
+    ]:
+        headers = auth(register(client, email))
+        assert grant_all(client, headers).status_code == 200
+        survey_id, lifestyle_id = submit_check_in_records(
+            client, headers,
+            {"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 0},
+            {"sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80,
+             "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2},
+        )
+        assert client.delete(f"/api/consent/{revoked_purpose}", headers=headers).status_code == 200
+        assert request_prediction(client, headers, survey_id, lifestyle_id).status_code == 403
+    assert ml_called is False
 
 
 def test_owner_can_delete_journal_and_planner_records_after_withdrawal(client):
@@ -1579,12 +1696,12 @@ def test_unapproved_model_cannot_create_prediction_or_alert(client):
     token = register(client)
     headers = auth(token)
     grant_all(client, headers)
-    client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 1}, headers=headers)
-    client.post("/api/lifestyle", json={
+    survey_response = client.post("/api/surveys", json={"phq9_total": 4, "gad7_total": 3, "phq9_item_9": 1}, headers=headers)
+    lifestyle_response = client.post("/api/lifestyle", json={
         "sleep_hours": 7, "social_activity_per_week": 2, "attendance_percentage": 80,
         "gpa_trend": "stable", "stress_level": 3, "year_of_study": 2,
     }, headers=headers)
-    prediction = client.post("/api/predictions/run", headers=headers)
+    prediction = request_prediction(client, headers, survey_response.json()["id"], lifestyle_response.json()["id"])
     assert prediction.status_code == 503
     with client.session_factory() as session:
         assert session.query(RiskPrediction).count() == 0

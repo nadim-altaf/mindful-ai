@@ -86,6 +86,7 @@ describe("assessment-only consent workflow", () => {
     expect(screen.getByText("PHQ-9 self-reported total")).toBeInTheDocument();
     expect(screen.getByText("Stress indicator")).toBeInTheDocument();
     expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/surveys", "/lifestyle", "/predictions/run"]);
+    expect(api.post).toHaveBeenCalledWith("/predictions/run", { survey_id: 41, lifestyle_id: 51 });
     expect(api.get).toHaveBeenCalledTimes(4);
   });
 

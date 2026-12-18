@@ -103,6 +103,11 @@ class LifestyleRequest(BaseModel):
     year_of_study: int = Field(ge=1, le=10)
 
 
+class PredictionRunRequest(BaseModel):
+    survey_id: int = Field(ge=1)
+    lifestyle_id: int = Field(ge=1)
+
+
 class PredictionResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
