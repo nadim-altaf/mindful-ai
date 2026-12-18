@@ -19,6 +19,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GuardianUploadConsentTest {
+    @Test fun usageQueriesAreSkippedUnlessStrictGuardianEnforcementCanAct() {
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.OFF, true, true))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, false, true))
+        assertFalse(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, false))
+        assertTrue(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true))
+    }
+
     @Test fun guardianUploadIsSkippedAfterWithdrawalAndPeriodicWorkIsCancelled() = runTest {
         val storedConsent = MutableStateFlow<ConsentChoices>(ConsentPurpose.values().associateWith { true })
         val preferences = mockk<AppPreferences>()

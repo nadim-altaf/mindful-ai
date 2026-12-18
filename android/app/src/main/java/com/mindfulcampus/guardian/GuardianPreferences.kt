@@ -66,6 +66,12 @@ object GuardianPreferences {
 
     internal fun mayRunSync(deletionPending: Boolean, deviceUsageConsent: Boolean): Boolean =
         !deletionPending && deviceUsageConsent
+
+    internal fun shouldQueryUsageForEnforcement(
+        mode: GuardianMode,
+        strictMode: Boolean,
+        packageIsSelected: Boolean
+    ): Boolean = mode != GuardianMode.OFF && strictMode && packageIsSelected
 }
 
 enum class GuardianMode { OFF, FOCUS, STUDY, SLEEP, DETOX }
