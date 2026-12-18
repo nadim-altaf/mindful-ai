@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "./AuthContext";
@@ -30,12 +31,14 @@ const newPrediction = {
 };
 
 async function renderSurvey() {
-  return render(<MemoryRouter initialEntries={["/student/survey"]}>
+  const rendered = render(<MemoryRouter initialEntries={["/student/survey"]}>
     <AuthProvider><Routes>
       <Route path="/student/survey" element={<Survey />} />
       <Route path="/student/summary" element={<StudentSummary />} />
     </Routes></AuthProvider>
   </MemoryRouter>);
+  await screen.findByRole("group", { name: "1. Little interest or pleasure in doing things" });
+  return rendered;
 }
 
 async function completeQuestionnaire() {
@@ -57,6 +60,93 @@ describe("assessment-only consent workflow", () => {
       if (path === "/lifestyle") return Promise.resolve({ data: { id: 51 } });
       if (path === "/predictions/run") return Promise.resolve({ data: newPrediction });
       return Promise.reject(new Error(`Unexpected POST ${path}`));
+    });
+  });
+
+  it("exposes every PHQ-9 and GAD-7 item as a question-labeled radio group", async () => {
+    api.get.mockResolvedValue(consent());
+    await renderSurvey();
+
+    const phqGroups = screen.getAllByRole("group");
+    expect(phqGroups).toHaveLength(9);
+    expect(phqGroups.map((group) => group.getAttribute("aria-label") || group.querySelector("legend")?.textContent)).toEqual([
+      "1. Little interest or pleasure in doing things",
+      "2. Feeling down, depressed, or hopeless",
+      "3. Trouble sleeping or sleeping too much",
+      "4. Feeling tired or having little energy",
+      "5. Poor appetite or overeating",
+      "6. Feeling bad about yourself",
+      "7. Trouble concentrating",
+      "8. Moving or speaking slowly or feeling restless",
+      "9. Thoughts that you would be better off dead or hurting yourself",
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const gadGroups = screen.getAllByRole("group");
+    expect(gadGroups).toHaveLength(7);
+    expect(gadGroups.map((group) => group.querySelector("legend")?.textContent)).toEqual([
+      "1. Feeling nervous, anxious, or on edge",
+      "2. Not being able to stop or control worrying",
+      "3. Worrying too much about different things",
+      "4. Trouble relaxing",
+      "5. Being so restless it is hard to sit still",
+      "6. Becoming easily annoyed or irritable",
+      "7. Feeling afraid as if something awful might happen",
+    ]);
+  });
+
+  it("gives answer radios meaningful names and exposes the controlled selected state", async () => {
+    api.get.mockResolvedValue(consent());
+    await renderSurvey();
+    const group = screen.getByRole("group", { name: "1. Little interest or pleasure in doing things" });
+
+    expect(within(group).getByRole("radio", { name: "Not at all" })).toBeChecked();
+    expect(within(group).getByRole("radio", { name: "Several days" })).not.toBeChecked();
+    expect(within(group).getByRole("radio", { name: "Often" })).not.toBeChecked();
+    expect(within(group).getByRole("radio", { name: "Nearly daily" })).not.toBeChecked();
+    expect(within(group).getAllByRole("radio", { checked: true })).toHaveLength(1);
+  });
+
+  it("updates a response with keyboard radio navigation and keeps one tab stop per question", async () => {
+    api.get.mockResolvedValue(consent());
+    const user = userEvent.setup();
+    await renderSurvey();
+    const firstGroup = screen.getByRole("group", { name: "1. Little interest or pleasure in doing things" });
+    const nextGroup = screen.getByRole("group", { name: "2. Feeling down, depressed, or hopeless" });
+    const firstChoice = within(firstGroup).getByRole("radio", { name: "Not at all" });
+    const secondChoice = within(firstGroup).getByRole("radio", { name: "Several days" });
+
+    firstChoice.focus();
+    expect(firstChoice).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(secondChoice).toBeChecked();
+    expect(secondChoice).toHaveFocus();
+    await user.tab();
+    expect(within(nextGroup).getByRole("radio", { name: "Not at all" })).toHaveFocus();
+  });
+
+  it("preserves PHQ-9 and GAD-7 scoring without logging answers or sending them to analytics", async () => {
+    api.get.mockResolvedValue(consent({ assessments: true, lifestyle: false }));
+    const loggers = ["debug", "info", "log", "warn"].map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    await renderSurvey();
+
+    fireEvent.click(within(screen.getByRole("group", { name: "1. Little interest or pleasure in doing things" })).getByRole("radio", { name: "Several days" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "2. Feeling down, depressed, or hopeless" })).getByRole("radio", { name: "Often" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "1. Feeling nervous, anxious, or on edge" })).getByRole("radio", { name: "Nearly daily" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save assessment" }));
+
+    await screen.findByRole("heading", { name: "Your assessment was saved" });
+    expect(screen.getByText("PHQ-9 self-reported total").parentElement).toHaveTextContent("3");
+    expect(screen.getByText("GAD-7 self-reported total").parentElement).toHaveTextContent("3");
+    expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/surveys"]);
+    expect(api.post.mock.calls.some(([path]) => /analytics|telemetry/i.test(path))).toBe(false);
+    loggers.forEach((logger) => {
+      expect(logger).not.toHaveBeenCalled();
+      logger.mockRestore();
     });
   });
 
