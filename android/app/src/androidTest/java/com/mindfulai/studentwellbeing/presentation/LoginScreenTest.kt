@@ -1,7 +1,9 @@
 package com.mindfulai.studentwellbeing.presentation
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mindfulai.studentwellbeing.presentation.auth.LoginUiState
@@ -41,6 +43,9 @@ class LoginScreenTest {
         composeTestRule.onNodeWithText("Student Portal Login").assertIsDisplayed()
         composeTestRule.onNodeWithText("Campus Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Password").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Sign In").assertIsDisplayed()
+        val signInControls = composeTestRule.onAllNodesWithText("Sign In")
+        signInControls.assertCountEquals(2)
+        signInControls[0].assertIsDisplayed()
+        signInControls[1].assertIsDisplayed()
     }
 }
