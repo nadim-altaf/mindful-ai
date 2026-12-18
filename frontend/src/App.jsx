@@ -1,9 +1,18 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { ProtectedRoute } from "./components";
-import { AdminPanel, Consent, CounselorDashboard, Login, Register, StudentSummary, Survey } from "./pages";
-import { GuardianDashboard } from "./GuardianDashboard";
-import { Planner } from "./Planner";
+
+const page = (name) => lazy(() => import("./pages").then((pages) => ({ default: pages[name] })));
+const Login = page("Login");
+const Register = page("Register");
+const Consent = page("Consent");
+const StudentSummary = page("StudentSummary");
+const Survey = page("Survey");
+const CounselorDashboard = page("CounselorDashboard");
+const AdminPanel = page("AdminPanel");
+const GuardianDashboard = lazy(() => import("./GuardianDashboard").then((module) => ({ default: module.GuardianDashboard })));
+const Planner = lazy(() => import("./Planner").then((module) => ({ default: module.Planner })));
 
 function Home() {
   const { user } = useAuth();
@@ -14,7 +23,7 @@ function Home() {
 }
 
 export function App() {
-  return <AuthProvider><BrowserRouter><Routes>
+  return <AuthProvider><BrowserRouter><Suspense fallback={<div role="status" aria-live="polite" className="grid min-h-screen place-items-center bg-mist text-slate-600">Loading MINDFUL AI…</div>}><Routes>
     <Route path="/login" element={<Login />} />
     <Route path="/register" element={<Register />} />
     <Route path="/" element={<Home />} />
@@ -27,5 +36,5 @@ export function App() {
     <Route path="/admin" element={<ProtectedRoute roles={["admin"]}><AdminPanel /></ProtectedRoute>} />
     <Route path="/403" element={<div className="rounded-2xl bg-white p-8 text-center"><h1 className="text-2xl font-bold">Access restricted</h1><p className="mt-2 text-slate-600">This area is not available for the current role.</p></div>} />
     <Route path="*" element={<Navigate to="/" replace />} />
-  </Routes></BrowserRouter></AuthProvider>;
+  </Routes></Suspense></BrowserRouter></AuthProvider>;
 }

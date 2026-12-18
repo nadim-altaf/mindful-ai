@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.Instant
 import javax.inject.Inject
@@ -39,34 +40,22 @@ class GuardianViewModel @Inject constructor(
     }
 
     fun refresh() {
-        val hasUsage = checkUsageStatsPermission()
-        val hasAccessibility = checkAccessibilityPermission()
-        val mode = GuardianPreferences.mode(context)
-        val strict = GuardianPreferences.strictMode(context)
+        viewModelScope.launch(Dispatchers.IO) {
+            val hasUsage = checkUsageStatsPermission()
+            val hasAccessibility = checkAccessibilityPermission()
+            val mode = GuardianPreferences.mode(context)
+            val strict = GuardianPreferences.strictMode(context)
+            val usageSummary = if (hasUsage) usageStatsRepo.today() else null
 
-        if (hasUsage) {
-            val usageSummary = usageStatsRepo.today()
             _uiState.update {
                 it.copy(
-                    hasUsageAccess = true,
+                    hasUsageAccess = hasUsage,
                     hasAccessibilityAccess = hasAccessibility,
                     activeMode = mode,
                     isStrictMode = strict,
-                    apps = usageSummary.apps,
-                    totalMinutes = usageSummary.totalMinutes,
-                    socialMinutes = usageSummary.socialMinutes
-                )
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    hasUsageAccess = false,
-                    hasAccessibilityAccess = hasAccessibility,
-                    activeMode = mode,
-                    isStrictMode = strict,
-                    apps = emptyList(),
-                    totalMinutes = 0L,
-                    socialMinutes = 0L
+                    apps = usageSummary?.apps.orEmpty(),
+                    totalMinutes = usageSummary?.totalMinutes ?: 0L,
+                    socialMinutes = usageSummary?.socialMinutes ?: 0L
                 )
             }
         }
