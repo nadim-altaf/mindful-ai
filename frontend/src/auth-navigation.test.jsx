@@ -14,10 +14,11 @@ vi.mock("./api", () => ({
 import { api, clearAccessToken, refreshWebSession, setAccessToken } from "./api";
 
 function AuthProbe() {
-  const { user, login, logout } = useAuth();
+  const { user, login, register, logout } = useAuth();
   return <div>
     <span>{user?.email || "signed out"}</span>
     <button onClick={() => login("student@example.com", "password123")}>login</button>
+    <button onClick={() => register({ full_name: "Test Student", email: "student@example.com", password: "password123" })}>register</button>
     <button onClick={logout}>logout</button>
   </div>;
 }
@@ -37,10 +38,30 @@ describe("authentication and navigation interactions", () => {
     await waitFor(() => expect(screen.getByText("student@example.com")).toBeInTheDocument());
     expect(sessionStorage.getItem("mindful_token")).toBeNull();
     expect(setAccessToken).toHaveBeenCalledWith("token");
+    expect(api.post).toHaveBeenCalledWith("/auth/login", { email: "student@example.com", password: "password123" });
     fireEvent.click(screen.getByRole("button", { name: "logout" }));
     expect(screen.getByText("signed out")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith("/auth/logout", null, { skipAuthRefresh: true });
     expect(clearAccessToken).toHaveBeenCalled();
+  });
+
+  it("sends the registration fields accepted by the backend and establishes the returned session", async () => {
+    render(<AuthProvider><AuthProbe /></AuthProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: "register" }));
+
+    await waitFor(() => expect(screen.getByText("student@example.com")).toBeInTheDocument());
+    expect(api.post).toHaveBeenCalledWith("/auth/register", {
+      full_name: "Test Student",
+      email: "student@example.com",
+      password: "password123",
+    });
+    expect(setAccessToken).toHaveBeenCalledWith("token");
+    expect(JSON.parse(sessionStorage.getItem("mindful_user"))).toEqual({
+      role: "student",
+      email: "student@example.com",
+      full_name: "Test Student",
+    });
   });
 
   it("recovers from malformed persisted session data", () => {
