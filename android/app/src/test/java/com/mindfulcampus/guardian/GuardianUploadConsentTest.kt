@@ -64,11 +64,18 @@ class GuardianUploadConsentTest {
         assertTrue(GuardianPreferences.mayRunSync(false, true, true, true, true))
     }
 
+    @Test fun backgroundSchedulingRequiresBothMainSessionTokens() {
+        assertFalse(hasMainAuthSession(null, null))
+        assertFalse(hasMainAuthSession("encrypted-store-access-token", null))
+        assertFalse(hasMainAuthSession(null, "encrypted-store-refresh-token"))
+        assertTrue(hasMainAuthSession("decrypted-access-token", "decrypted-refresh-token"))
+    }
+
     @Test fun periodicSyncRequiresExplicitGuardianEnablementAndUniqueWorkUsesOneName() {
         assertFalse(GuardianPreferences.mayScheduleSync(false, true, true, true, guardianEnabled = false))
         assertTrue(GuardianPreferences.mayScheduleSync(false, true, true, true, guardianEnabled = true))
         assertEquals("guardian-usage-sync", ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
-        assertEquals(ExistingPeriodicWorkPolicy.UPDATE, GuardianPreferences.PERIODIC_SYNC_EXISTING_POLICY)
+        assertEquals(ExistingPeriodicWorkPolicy.KEEP, GuardianPreferences.PERIODIC_SYNC_EXISTING_POLICY)
         assertEquals(6L, GuardianPreferences.PERIODIC_SYNC_INTERVAL_HOURS)
     }
 
@@ -94,7 +101,7 @@ class GuardianUploadConsentTest {
         var uploadCalled = false
 
         try {
-            withGuardianUploadConsent(access) {
+            access.withConsent(ConsentPurpose.DEVICE_USAGE) {
                 uploadCalled = true
             }
         } catch (_: ConsentRequiredException) {
@@ -128,7 +135,7 @@ class GuardianUploadConsentTest {
         }
         val uploadStarted = CompletableDeferred<Unit>()
         val upload = launch {
-            withGuardianUploadConsent(access) {
+            access.withConsent(ConsentPurpose.DEVICE_USAGE) {
                 uploadStarted.complete(Unit)
                 awaitCancellation()
             }

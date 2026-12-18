@@ -9,6 +9,7 @@ import com.mindfulai.studentwellbeing.domain.repository.UsageRepository
 import com.mindfulcampus.guardian.GuardianMode
 import com.mindfulcampus.guardian.GuardianPreferences
 import com.mindfulcampus.guardian.UsageStatsRepository
+import com.mindfulcampus.guardian.GuardianSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +24,8 @@ import javax.inject.Inject
 @HiltViewModel
 class GuardianViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val usageRepository: UsageRepository
+    private val usageRepository: UsageRepository,
+    private val syncScheduler: GuardianSyncScheduler
 ) : ViewModel() {
 
     private val usageStatsRepo = UsageStatsRepository(context)
@@ -57,6 +59,7 @@ class GuardianViewModel @Inject constructor(
                     errorMessage = if (deletionPending) "Monitoring and sync are disabled while confirmed deletion cleanup is incomplete." else null
                 )
             }
+            syncScheduler.reconcile()
         }
     }
 
@@ -71,6 +74,7 @@ class GuardianViewModel @Inject constructor(
         }
         GuardianPreferences.setMode(context, mode)
         _uiState.update { it.copy(activeMode = mode) }
+        viewModelScope.launch(Dispatchers.IO) { syncScheduler.reconcile() }
     }
 
     fun setStrictMode(enabled: Boolean) {

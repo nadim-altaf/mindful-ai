@@ -41,6 +41,7 @@ class UsageRepositoryConsentTest {
     fun setUp() {
         mockkObject(GuardianPreferences)
         every { GuardianPreferences.isDataDeletionPending(context) } returns false
+        every { GuardianPreferences.hasUsageAccess(context) } returns true
     }
 
     @After
@@ -81,6 +82,8 @@ class UsageRepositoryConsentTest {
         coEvery { cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE) } returns true
         coEvery { cloudAccess.deviceUsageConsentGeneration() } returns 0L
         coEvery { dao.getUnsyncedUsage() } returns records
+        coEvery { dao.getUsageById(1) } returns records[0]
+        coEvery { dao.getUsageById(2) } returns records[1]
         coEvery { api.uploadUsage(any()) } returns mapOf("accepted" to 1)
         var checks = 0
         coEvery { cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE, any<suspend () -> Map<String, Int>>()) } coAnswers {
@@ -155,5 +158,53 @@ class UsageRepositoryConsentTest {
 
         assertTrue(repository.recordDeviceUsage(usage) is Resource.Error)
         coVerify(exactly = 0) { dao.insertUsage(any()) }
+    }
+
+    @Test
+    fun failedUploadRetryReusesPersistedIdempotencyKeyAndMarksOriginalRecordSynced() = runTest(dispatcher) {
+        val api = mockk<MindfulAiApi>()
+        val dao = mockk<DeviceUsageDao>()
+        val cloudAccess = mockk<ConsentAwareCloudAccess>()
+        var stored: DeviceUsageEntity? = null
+        val sentKeys = mutableListOf<String>()
+        coEvery { cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE) } returns true
+        coEvery { cloudAccess.deviceUsageConsentGeneration() } returns 3L
+        coEvery { dao.insertUsage(any()) } coAnswers {
+            stored = (args[0] as DeviceUsageEntity).copy(id = 41)
+            41L
+        }
+        coEvery { dao.getUsageById(41) } answers { stored }
+        coEvery { dao.getUsageByIdempotencyKey(any()) } answers { stored }
+        coEvery { dao.getUnsyncedUsage() } answers { listOfNotNull(stored) }
+        coEvery { dao.markAsSynced(41) } coAnswers {
+            stored = stored?.copy(isSynced = true)
+            Unit
+        }
+        coEvery { api.uploadUsage(any()) } coAnswers {
+            sentKeys += (args[0] as com.mindfulai.studentwellbeing.data.remote.dto.DeviceUsageSummaryRequestDto).idempotencyKey
+            if (sentKeys.size == 1) throw java.io.IOException("simulated response loss")
+            mapOf("id" to 8)
+        }
+        coEvery {
+            cloudAccess.withConsent(
+                ConsentPurpose.DEVICE_USAGE,
+                any<suspend () -> Map<String, Int>>()
+            )
+        } coAnswers { (args[1] as suspend () -> Map<String, Int>).invoke() }
+        val repository = UsageRepositoryImpl(context, api, dao, cloudAccess, dispatchers)
+        val usage = DeviceUsageSummary(
+            capturedAt = "2026-12-18T00:00:00Z",
+            totalMinutes = 12,
+            socialMinutes = 4,
+            appBreakdown = mapOf("com.example.video" to 4),
+            idempotencyKey = "0a51b174-e0d2-49db-8ce6-9c4c06cd8df9"
+        )
+
+        assertTrue(repository.uploadUsage(usage) is Resource.Error)
+        // Retrying the same UI operation drains the persisted row using its original key.
+        assertTrue(repository.uploadUsage(usage) is Resource.Success)
+        assertTrue(sentKeys.size == 2 && sentKeys[0] == sentKeys[1])
+        coVerify(exactly = 1) { dao.insertUsage(any()) }
+        coVerify(exactly = 1) { dao.markAsSynced(41) }
     }
 }

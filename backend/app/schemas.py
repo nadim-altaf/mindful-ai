@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from .models import ConsentPurpose
@@ -208,6 +209,8 @@ class DeviceUsageSummaryRequest(BaseModel):
     social_minutes: int = Field(ge=0, le=1440)
     app_breakdown: dict[str, int] = Field(default_factory=dict, max_length=100)
     source: Literal["android_usage_stats"] = "android_usage_stats"
+    # Optional only for older clients; when present the canonical UUID is scoped to the user.
+    idempotency_key: UUID | None = None
 
 
 class AssistantRequest(BaseModel):

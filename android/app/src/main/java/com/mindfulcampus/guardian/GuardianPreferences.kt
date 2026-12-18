@@ -114,7 +114,8 @@ object GuardianPreferences {
 
     const val MAX_TRANSIENT_RETRIES = 3
     const val PERIODIC_SYNC_INTERVAL_HOURS = 6L
-    val PERIODIC_SYNC_EXISTING_POLICY = ExistingPeriodicWorkPolicy.UPDATE
+    // Repeated screen/resume reconciliations must not reset the six-hour clock.
+    val PERIODIC_SYNC_EXISTING_POLICY = ExistingPeriodicWorkPolicy.KEEP
 
     internal fun shouldQueryUsageForEnforcement(
         mode: GuardianMode,

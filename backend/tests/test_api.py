@@ -4,6 +4,7 @@ from threading import Barrier, Event
 from time import sleep
 
 from fastapi import HTTPException, Request
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -33,7 +34,7 @@ from backend.app.models import (
 from backend.app.security import create_access_token, hash_opaque_token, hash_password, new_opaque_token, verify_password
 from backend.app.schemas import PasswordResetConfirm
 import backend.app.main as main_module
-from backend.app.database import Base
+from backend.app.database import Base, configure_sqlite_foreign_keys, get_db
 
 TEST_MODEL_VERSION = "model_v1"
 TEST_MODEL_PROVENANCE_HASH = "a" * 64
@@ -1725,3 +1726,120 @@ def test_device_usage_requires_consent_and_drives_recommendations(client):
     assert recommendations.status_code == 200
     assert recommendations.json()["usage_connected"] is True
     assert recommendations.json()["recommendations"]
+
+
+def test_device_usage_idempotency_replays_same_record_and_rejects_changed_payload(client):
+    token = register(client, "idempotency@example.com")
+    headers = auth(token)
+    grant_all(client, headers)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 180,
+        "social_minutes": 90,
+        "app_breakdown": {"com.example.video": 90},
+        "idempotency_key": "294eb2b9-1102-4b2c-950a-10e03ab08e14",
+    }
+    first = client.post("/api/me/device-usage", headers=headers, json=payload)
+    replay = client.post("/api/me/device-usage", headers=headers, json=payload)
+    assert first.status_code == replay.status_code == 201
+    assert first.json() == replay.json()
+    assert client.post(
+        "/api/me/device-usage", headers=headers,
+        json={**payload, "total_minutes": 181},
+    ).status_code == 409
+    with client.session_factory() as session:
+        assert session.query(DeviceUsageSummary).count() == 1
+
+
+def test_device_usage_idempotency_is_scoped_to_authenticated_user(client):
+    headers_a = auth(register(client, "idempotency-a@example.com"))
+    headers_b = auth(register(client, "idempotency-b@example.com"))
+    grant_all(client, headers_a)
+    grant_all(client, headers_b)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 20,
+        "social_minutes": 10,
+        "app_breakdown": {"com.example.video": 10},
+        "idempotency_key": "294eb2b9-1102-4b2c-950a-10e03ab08e14",
+    }
+    first = client.post("/api/me/device-usage", headers=headers_a, json=payload)
+    second = client.post("/api/me/device-usage", headers=headers_b, json=payload)
+    assert first.status_code == second.status_code == 201
+    assert first.json()["id"] != second.json()["id"]
+    with client.session_factory() as session:
+        assert session.query(DeviceUsageSummary).count() == 2
+
+
+def test_device_usage_concurrent_duplicate_requests_create_one_record(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'idempotency-race.sqlite3').as_posix()}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    configure_sqlite_foreign_keys(engine)
+    Base.metadata.create_all(engine)
+    isolated_sessions = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def override_db():
+        with isolated_sessions() as session:
+            yield session
+
+    main_module.app.dependency_overrides[get_db] = override_db
+    main_module.app.state.limiter.reset()
+    test_client = TestClient(main_module.app)
+    token = register(test_client, "idempotency-race@example.com")
+    headers = auth(token)
+    grant_all(test_client, headers)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 40,
+        "social_minutes": 20,
+        "app_breakdown": {"com.example.video": 20},
+        "idempotency_key": "294eb2b9-1102-4b2c-950a-10e03ab08e14",
+    }
+    barrier = Barrier(2)
+
+    def submit():
+        barrier.wait(timeout=5)
+        return test_client.post("/api/me/device-usage", headers=headers, json=payload)
+
+    try:
+        with test_client:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: submit(), range(2)))
+        assert [response.status_code for response in responses] == [201, 201], [response.json() for response in responses]
+        assert responses[0].json() == responses[1].json()
+        with isolated_sessions() as session:
+            assert session.query(DeviceUsageSummary).count() == 1
+    finally:
+        main_module.app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_device_usage_accepts_legacy_payload_without_idempotency_key(client):
+    headers = auth(register(client, "legacy-usage@example.com"))
+    grant_all(client, headers)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 10,
+        "social_minutes": 2,
+        "app_breakdown": {"com.example.video": 2},
+    }
+    first = client.post("/api/me/device-usage", headers=headers, json=payload)
+    second = client.post("/api/me/device-usage", headers=headers, json=payload)
+    assert first.status_code == second.status_code == 201
+    assert first.json()["id"] != second.json()["id"]
+
+
+def test_device_usage_rejects_malformed_idempotency_key(client):
+    headers = auth(register(client, "malformed-usage-key@example.com"))
+    grant_all(client, headers)
+    payload = {
+        "captured_at": "2026-11-01T10:00:00Z",
+        "total_minutes": 10,
+        "social_minutes": 2,
+        "app_breakdown": {"com.example.video": 2},
+        "idempotency_key": "private-app-usage-is-not-a-valid-key",
+    }
+    assert client.post("/api/me/device-usage", headers=headers, json=payload).status_code == 422

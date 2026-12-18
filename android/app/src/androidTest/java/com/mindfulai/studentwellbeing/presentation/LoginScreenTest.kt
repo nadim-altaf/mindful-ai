@@ -4,7 +4,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.mindfulai.studentwellbeing.presentation.auth.LoginScreen
+import com.mindfulai.studentwellbeing.presentation.auth.LoginUiState
+import com.mindfulai.studentwellbeing.presentation.auth.LoginScreenContent
 import com.mindfulai.studentwellbeing.presentation.theme.MindfulAiTheme
 import org.junit.Rule
 import org.junit.Test
@@ -20,7 +21,20 @@ class LoginScreenTest {
     fun loginScreen_displaysKeyPortalElements() {
         composeTestRule.setContent {
             MindfulAiTheme {
-                LoginScreen(onLoginSuccess = {})
+                LoginScreenContent(
+                    state = LoginUiState(),
+                    onNavigateToRegister = {},
+                    onEmailChanged = {},
+                    onPasswordChanged = {},
+                    onForgotPassword = {},
+                    onDismissForgotPassword = {},
+                    onForgotPasswordEmailChanged = {},
+                    onResetTokenChanged = {},
+                    onResetPasswordChanged = {},
+                    onSubmitPasswordReset = {},
+                    onConfirmPasswordReset = {},
+                    onLogin = {}
+                )
             }
         }
 

@@ -47,6 +47,38 @@ fun LoginScreen(
         }
     }
 
+    LoginScreenContent(
+        state = state,
+        onNavigateToRegister = onNavigateToRegister,
+        onEmailChanged = viewModel::onEmailChanged,
+        onPasswordChanged = viewModel::onPasswordChanged,
+        onForgotPassword = viewModel::openForgotPasswordDialog,
+        onDismissForgotPassword = viewModel::dismissForgotPasswordDialog,
+        onForgotPasswordEmailChanged = viewModel::onForgotPasswordEmailChanged,
+        onResetTokenChanged = viewModel::onResetTokenChanged,
+        onResetPasswordChanged = viewModel::onResetPasswordChanged,
+        onSubmitPasswordReset = viewModel::submitPasswordReset,
+        onConfirmPasswordReset = viewModel::confirmPasswordReset,
+        onLogin = viewModel::login
+    )
+}
+
+@Composable
+internal fun LoginScreenContent(
+    state: LoginUiState,
+    onNavigateToRegister: () -> Unit,
+    onEmailChanged: (String) -> Unit,
+    onPasswordChanged: (String) -> Unit,
+    onForgotPassword: () -> Unit,
+    onDismissForgotPassword: () -> Unit,
+    onForgotPasswordEmailChanged: (String) -> Unit,
+    onResetTokenChanged: (String) -> Unit,
+    onResetPasswordChanged: (String) -> Unit,
+    onSubmitPasswordReset: () -> Unit,
+    onConfirmPasswordReset: () -> Unit,
+    onLogin: () -> Unit
+) {
+
     Scaffold(
         topBar = {
             MindfulTopBar(title = "Sign In")
@@ -90,7 +122,7 @@ fun LoginScreen(
 
                     MindfulTextField(
                         value = state.email,
-                        onValueChange = viewModel::onEmailChanged,
+                        onValueChange = onEmailChanged,
                         label = "Campus Email",
                         placeholder = "student@university.edu",
                         isError = state.errorMessage != null && state.errorMessage!!.contains("email", ignoreCase = true),
@@ -99,7 +131,7 @@ fun LoginScreen(
 
                     MindfulTextField(
                         value = state.password,
-                        onValueChange = viewModel::onPasswordChanged,
+                        onValueChange = onPasswordChanged,
                         label = "Password",
                         isPassword = true,
                         isError = state.errorMessage != null && state.errorMessage!!.contains("password", ignoreCase = true),
@@ -110,7 +142,7 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = viewModel::openForgotPasswordDialog) {
+                        TextButton(onClick = onForgotPassword) {
                             Text(
                                 text = "Forgot password?",
                                 style = MaterialTheme.typography.labelMedium,
@@ -133,7 +165,7 @@ fun LoginScreen(
 
                     MindfulButton(
                         text = "Sign In",
-                        onClick = viewModel::login,
+                        onClick = onLogin,
                         isLoading = state.isLoading
                     )
 
@@ -161,7 +193,7 @@ fun LoginScreen(
 
             if (state.isForgotPasswordDialogOpen) {
                 AlertDialog(
-                    onDismissRequest = viewModel::dismissForgotPasswordDialog,
+                    onDismissRequest = onDismissForgotPassword,
                     title = {
                         Text(
                             text = "Reset Password",
@@ -179,7 +211,7 @@ fun LoginScreen(
 
                             MindfulTextField(
                                 value = state.forgotPasswordEmail,
-                                onValueChange = viewModel::onForgotPasswordEmailChanged,
+                                onValueChange = onForgotPasswordEmailChanged,
                                 label = "Campus Email",
                                 placeholder = "student@university.edu",
                                 isError = state.forgotPasswordError != null,
@@ -189,13 +221,13 @@ fun LoginScreen(
                             if (state.forgotPasswordMessage != null && !state.resetComplete) {
                                 MindfulTextField(
                                     value = state.resetToken,
-                                    onValueChange = viewModel::onResetTokenChanged,
+                                    onValueChange = onResetTokenChanged,
                                     label = "Reset Token",
                                     placeholder = "Paste the token from your email"
                                 )
                                 MindfulTextField(
                                     value = state.resetPassword,
-                                    onValueChange = viewModel::onResetPasswordChanged,
+                                    onValueChange = onResetPasswordChanged,
                                     label = "New Password",
                                     placeholder = "At least 8 characters",
                                     isPassword = true,
@@ -216,18 +248,18 @@ fun LoginScreen(
                     },
                     confirmButton = {
                         Column {
-                            TextButton(onClick = viewModel::submitPasswordReset, enabled = !state.isForgotPasswordLoading) {
+                            TextButton(onClick = onSubmitPasswordReset, enabled = !state.isForgotPasswordLoading) {
                                 Text(if (state.isForgotPasswordLoading) "Sending..." else "Send Instructions")
                             }
                             if (state.forgotPasswordMessage != null) {
-                                TextButton(onClick = viewModel::confirmPasswordReset, enabled = !state.isForgotPasswordLoading) {
+                                TextButton(onClick = onConfirmPasswordReset, enabled = !state.isForgotPasswordLoading) {
                                     Text(if (state.isForgotPasswordLoading) "Updating..." else "Set New Password")
                                 }
                             }
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = viewModel::dismissForgotPasswordDialog) {
+                        TextButton(onClick = onDismissForgotPassword) {
                             Text("Close")
                         }
                     }
