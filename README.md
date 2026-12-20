@@ -1,6 +1,6 @@
 # AI-Based Mental Health Risk / Wellbeing Analysis Among Students
 
-Mindful Campus is a B.Tech project decision-support platform for confidential student wellbeing screening. It combines PHQ-9, GAD-7, academic/lifestyle context, explainable ML, counselor review, and privacy controls. It is not a clinical assessment service; every risk indicator requires human interpretation.
+Mindful Campus is a B.Tech project decision-support platform for confidential student wellbeing screening. It combines PHQ-9, GAD-7, academic/lifestyle context, explainable ML, counselor review, and privacy controls. It is not a clinical assessment service; because every risk indicator requires human interpretation.
 
 ## Overview
 
