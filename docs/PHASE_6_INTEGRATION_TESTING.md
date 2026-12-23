@@ -1,4 +1,41 @@
-# Phase 6 Milestone 1: Integration Testing Foundation
+# Phase 6 — Integration and closure verification
+
+## Closure record
+
+The integration baseline is `8e565ee0ee469d67ec60577a0870a0cfb01311ca`
+on `phase-6/android-device-validation`. It contains the integration foundation
+([#18](https://github.com/nadim-altaf/mindful-ai/pull/18)), API payload contracts
+([#19](https://github.com/nadim-altaf/mindful-ai/pull/19)), browser E2E
+([#21](https://github.com/nadim-altaf/mindful-ai/pull/21)), Android lifecycle
+([#23](https://github.com/nadim-altaf/mindful-ai/pull/23)) and Guardian sync and
+idempotency ([#25](https://github.com/nadim-altaf/mindful-ai/pull/25)). #18 and
+#19 have merged into the Phase 4B branch. #21 merged into #19's branch, #23
+merged into #21's branch, and #25 merged into #23's branch. The closure branch
+contains the complete stack. Verify the resulting Phase 4B base after the
+remaining stacked changes are integrated through the approved PR process.
+
+The local closure audit ran 108 backend/ML tests, 33 frontend unit tests,
+5 browser E2E tests and 93 Android unit tests. Frontend production, Android
+debug and instrumentation APK builds succeeded. The Android logging change
+in this closure work excludes exception messages and stack traces and adds
+two regression tests. The hosted run for the baseline is
+[run 51292667979](https://github.com/nadim-altaf/mindful-ai/actions/runs/51292667979).
+Its first Android unit/build attempt hit Maven Central HTTP 429. The retry
+passed all five jobs, including Android emulator instrumentation. The closure
+branch runs its own CI for the logging change.
+
+Physical testing remains pending under [#22](https://github.com/nadim-altaf/mindful-ai/issues/22).
+No device was attached. The emulator runs the login screen test only. Complete
+the device checklist in [Android validation](PHASE_6_ANDROID_DEVICE_VALIDATION.md)
+using synthetic data, including permissions, withdrawal, background sync,
+lock/unlock, process restart, reboot, battery restrictions, offline recovery,
+duplicate prevention, account switching and deletion. Record actual results on
+#22 without device identifiers or private data.
+
+Phase 6 closes after the stacked PRs are reviewed and merged with passing CI,
+the logging change is reviewed and verified in CI, and the physical-device
+checklist is completed or its remaining limitations are explicitly accepted.
+Automated verification alone does not establish physical-device behavior.
 
 ## Integration map
 

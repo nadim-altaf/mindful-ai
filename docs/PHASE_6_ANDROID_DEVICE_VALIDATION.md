@@ -22,6 +22,14 @@ private messages, or app-by-app usage. Redact Logcat before sharing it.
 | Android instrumentation execution | **Not run locally; pending hosted CI** | The workflow runs the existing Compose login UI instrumentation test on an API 35 x86_64 emulator. This is emulator evidence only. |
 | Physical Guardian session | **Not run** | Requires a user-controlled, authorized physical Android device. No permission settings were changed. |
 
+The Phase 6 closure audit found no attached device using the configured SDK's
+`adb devices -l`. The local JVM suite passed 93 tests and both APKs built.
+[Hosted integration CI](https://github.com/nadim-altaf/mindful-ai/actions/runs/51292667979)
+passed all five jobs after retrying an Android dependency download that
+initially received HTTP 429 from Maven Central. The emulator job exercises
+the login screen only. The local logging regression tests are included in the
+93-test count and have not been run on hosted CI.
+
 ### Automated evidence log
 
 | Test ID | Preconditions / check | Expected result | Actual result | Status | Evidence level |

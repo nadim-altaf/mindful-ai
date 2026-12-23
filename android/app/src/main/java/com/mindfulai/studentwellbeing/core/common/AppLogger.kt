@@ -12,6 +12,10 @@ interface LoggerEngine {
 class AndroidLoggerEngine : LoggerEngine {
     private val globalTag = "MindfulAI"
 
+    // Exception messages and stack traces may contain request or response data.
+    internal fun safeMessage(message: String, throwable: Throwable?): String =
+        if (throwable == null) message else "$message (${throwable.javaClass.simpleName})"
+
     override fun d(tag: String, message: String) {
         try {
             Log.d("$globalTag:$tag", message)
@@ -30,17 +34,17 @@ class AndroidLoggerEngine : LoggerEngine {
 
     override fun w(tag: String, message: String, throwable: Throwable?) {
         try {
-            Log.w("$globalTag:$tag", message, throwable)
+            Log.w("$globalTag:$tag", safeMessage(message, throwable))
         } catch (_: Throwable) {
-            println("[$globalTag:$tag] WARN: $message" + if (throwable != null) " - ${throwable.message}" else "")
+            println("[$globalTag:$tag] WARN: ${safeMessage(message, throwable)}")
         }
     }
 
     override fun e(tag: String, message: String, throwable: Throwable?) {
         try {
-            Log.e("$globalTag:$tag", message, throwable)
+            Log.e("$globalTag:$tag", safeMessage(message, throwable))
         } catch (_: Throwable) {
-            System.err.println("[$globalTag:$tag] ERROR: $message" + if (throwable != null) " - ${throwable.message}" else "")
+            System.err.println("[$globalTag:$tag] ERROR: ${safeMessage(message, throwable)}")
         }
     }
 }
