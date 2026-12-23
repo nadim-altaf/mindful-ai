@@ -184,7 +184,12 @@ def test_postgres_usage_idempotency_and_migration_preserve_records(disposable_da
                     })
                     assert response.status_code == 201
                     header = {"Authorization": "Bearer " + response.json()["access_token"]}
-                    assert client.put("/api/consent", headers=header, json={"purposes": {"device_usage": True}}).status_code == 200
+                    assert client.put("/api/consent", headers=header, json={"purposes": {
+                        "wellbeing_assessments": False,
+                        "device_usage": True,
+                        "journal_lifestyle": False,
+                        "cloud_companion": False,
+                    }}).status_code == 200
                     headers.append(header)
                 payload = {
                     "captured_at": "2026-11-01T10:00:00Z", "total_minutes": 10, "social_minutes": 2,
