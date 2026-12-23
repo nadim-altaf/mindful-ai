@@ -36,4 +36,38 @@ The migration command writes to the configured database. Verify the target and t
 
 ## Release checks
 
+### Disposable PostgreSQL verification
+
+The deployment-readiness CI job builds both Compose images and runs
+`backend/tests/test_postgres_operations.py` against a fresh PostgreSQL 16
+service. The tests create uniquely named databases, migrate them, check
+readiness through a connection failure and recovery, exercise a failed upgrade,
+and restore a synthetic backup into a second test database. They remove only
+the databases they created. The opt-in test is skipped in ordinary test runs.
+PostgreSQL's Alembic version column is widened to accommodate the existing
+long revision identifiers before upgrades. Run migrations as a role allowed
+to alter the version table.
+
+To reproduce, use an isolated local PostgreSQL 16 instance with a dedicated
+`mindful_ops_test` database and a test role allowed to create databases.
+Install PostgreSQL client tools (`pg_dump` and `pg_restore`) matching the
+server major version. Set `DATABASE_URL` to its loopback
+`postgresql+psycopg` URL through your local secret mechanism, set
+`ENVIRONMENT=test` and `MINDFUL_DISPOSABLE_POSTGRES=1`, then run
+
+```sh
+python -m pytest backend/tests/test_postgres_operations.py -q --tb=short
+```
+
+Never point this test at a personal or production server. The loopback and
+database-name checks provide an additional guard and cannot establish that a
+server is disposable. Unset the opt-in flag and URL afterward. The test uses
+synthetic records and does not restore over an existing database.
+
+For image checks, securely supply the Compose environment variables described
+above, then run `docker compose config --quiet` and `docker compose build`.
+Avoid printing expanded Compose configuration because it can contain secrets.
+Live ingress, SMTP delivery, institutional backup recovery and physical-device
+checks remain separate release activities.
+
 Run the CI backend/ML, frontend, Android and browser checks on the release commit. Build the images in an environment with Docker and verify readiness against a disposable PostgreSQL instance. Confirm TLS, cookie behavior, backups and restore, local support contacts, SMTP delivery and device accessibility with authorized operators. CI and local tests do not establish institutional approval or production availability.

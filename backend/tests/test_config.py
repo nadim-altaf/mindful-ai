@@ -45,6 +45,16 @@ def test_production_rejects_placeholder_and_weak_secrets() -> None:
         production_settings(pseudonym_salt="short")
 
 
+@pytest.mark.parametrize("secret", [
+    "CHANGE_ME" + "x" * 32,
+    "replace_with_a_secure_random_secret",
+    "Aa1!" * 12,
+])
+def test_production_rejects_padded_or_repetitive_placeholders(secret):
+    with pytest.raises(ValidationError, match="SECRET_KEY"):
+        production_settings(secret_key=secret)
+
+
 def test_production_rejects_shared_secrets_and_non_postgres_database() -> None:
     with pytest.raises(ValidationError, match="must be different"):
         production_settings(pseudonym_salt="Production-Secret-7f4e9d2c8b6a1w3x5z9q")

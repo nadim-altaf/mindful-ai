@@ -11,6 +11,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _PLACEHOLDER_MARKERS = (
     "replace-with",
     "change-me",
+    "change_me",
+    "replace_with",
+    "your_",
     "changeme",
     "your-",
     "example",
@@ -24,7 +27,7 @@ _PLACEHOLDER_MARKERS = (
 
 def _is_strong_secret(value: str) -> bool:
     """Require a long, varied secret without exposing it in validation errors."""
-    if len(value) < 32 or any(marker in value.lower() for marker in _PLACEHOLDER_MARKERS):
+    if len(value) < 32 or len(set(value)) < 12 or any(marker in value.lower() for marker in _PLACEHOLDER_MARKERS):
         return False
     character_classes = sum(
         bool(re.search(pattern, value))

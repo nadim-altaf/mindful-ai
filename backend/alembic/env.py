@@ -98,6 +98,26 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         if connection.dialect.name == "sqlite":
             reconcile_legacy_sqlite_schema(connection)
+        elif connection.dialect.name == "postgresql":
+            # Alembic defaults to VARCHAR(32), but the existing 0011 revision
+            # identifier is longer. PostgreSQL enforces the declared length.
+            inspector = inspect(connection)
+            if not inspector.has_table("alembic_version"):
+                connection.execute(text(
+                    "CREATE TABLE alembic_version "
+                    "(version_num VARCHAR(128) NOT NULL PRIMARY KEY)"
+                ))
+            else:
+                version_column = next(
+                    column for column in inspector.get_columns("alembic_version")
+                    if column["name"] == "version_num"
+                )
+                length = getattr(version_column["type"], "length", None)
+                if length is not None and length < 128:
+                    connection.execute(text(
+                        "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128)"
+                    ))
+            connection.commit()
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()
