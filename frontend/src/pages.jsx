@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 import { api, friendlyError } from "./api";
@@ -16,7 +16,6 @@ function isValidNewPrediction(value) {
 const phqQuestions = ["Little interest or pleasure in doing things", "Feeling down, depressed, or hopeless", "Trouble sleeping or sleeping too much", "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself", "Trouble concentrating", "Moving or speaking slowly or feeling restless", "Thoughts that you would be better off dead or hurting yourself"];
 const gadQuestions = ["Feeling nervous, anxious, or on edge", "Not being able to stop or control worrying", "Worrying too much about different things", "Trouble relaxing", "Being so restless it is hard to sit still", "Becoming easily annoyed or irritable", "Feeling afraid as if something awful might happen"];
 const ratingLabels = ["Not at all", "Several days", "Often", "Nearly daily"];
-const CounselorCharts = lazy(() => import("./CounselorCharts"));
 
 function RatingQuestionGroup({ question, index, name, selectedValue, onChange }) {
   return <fieldset className="min-w-0">
@@ -316,13 +315,20 @@ export function FocusMode() {
   const [customMinutes, setCustomMinutes] = useState(30);
   const current = state.session ? advanceSession(state.session) : null;
   useEffect(() => {
-    const timer = setInterval(() => setState((old) => {
+    const tick = () => setState((old) => {
       const day = localDayKey();
       if (old.focusDay !== day) return { ...old, focusDay: day, focusMinutesToday: 0, session: null };
       return { ...old, session: old.session ? advanceSession(old.session) : null };
-    }), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    });
+    if (state.session?.status === "running") {
+      const timer = setInterval(tick, 1000);
+      return () => clearInterval(timer);
+    }
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = setTimeout(tick, Math.max(1, midnight.getTime() - Date.now()));
+    return () => clearTimeout(timer);
+  }, [state.session?.status, state.focusDay]);
   useEffect(() => {
     localStorage.setItem(GUARDIAN_STORAGE_KEY, JSON.stringify(state));
   }, [state]);
@@ -364,68 +370,6 @@ export function FocusMode() {
     </div>
   </AppShell>;
 }
-
-export function CounselorDashboard() {
-  const [rows, setRows] = useState([]);
-  const [risk, setRisk] = useState("");
-  const [selected, setSelected] = useState(null);
-  const [filter, setFilter] = useState("");
-  const load = () => api.get("/counselor/students", { params: risk ? { risk } : {} }).then((r) => setRows(r.data));
-  useEffect(load, [risk]);
-  const distribution = rows.length
-    ? ["Low", "Moderate", "High"].map((level) => ({
-      level,
-      count: rows.filter((row) => [row.stress_risk, row.anxiety_risk, row.depression_risk].includes(level)).length,
-    }))
-    : [];
-  const trend = rows.length
-    ? rows.slice(0, 8).map((row, index) => ({
-      name: `Check-in ${index + 1}`,
-      high: [row.stress_risk, row.anxiety_risk, row.depression_risk].filter((level) => level === "High").length,
-    }))
-    : [];
-  const visible = rows.filter((row) => row.student_id.toLowerCase().includes(filter.toLowerCase()));
-  const highCount = rows.length
-    ? rows.filter((row) => [row.stress_risk, row.anxiety_risk, row.depression_risk].includes("High")).length
-    : null;
-
-  return <AppShell>
-    <PageHeading
-      eyebrow="COUNSELOR SPACE"
-      title="Student support overview"
-      description="Review consented records thoughtfully. No outreach is triggered automatically."
-      action={<select className="input w-auto" value={risk} onChange={(event) => setRisk(event.target.value)}>
-        <option value="">All approved indicators</option><option>High</option><option>Moderate</option><option>Low</option>
-      </select>}
-    />
-    {rows.length === 0 && <div role="status" className="card mb-6">
-      <h2 className="font-semibold">No approved individual indicators are available</h2>
-      <p className="mt-2 text-sm leading-6 text-slate-600">The current model artifacts lack verified provenance and governance approval. The dashboard does not show risk counts or student risk claims while this remains unresolved.</p>
-    </div>}
-    <Suspense fallback={<div className="card mb-6" role="status">Loading counselor visual summaries…</div>}>
-      <CounselorCharts distribution={distribution} trend={trend} hasRows={rows.length > 0} highCount={highCount} />
-    </Suspense>
-    <div className="card overflow-x-auto">
-      <div className="mb-4 flex flex-wrap justify-between gap-3">
-        <h2 className="font-bold">Students with approved model indicators</h2>
-        <input className="input max-w-xs" placeholder="Filter pseudonymous ID" value={filter} onChange={(event) => setFilter(event.target.value)} />
-      </div>
-      <table className="w-full min-w-[700px] text-left text-sm">
-        <thead><tr className="border-b border-slate-200 text-slate-500"><th className="py-3">Pseudonymous ID</th><th>Stress</th><th>Anxiety</th><th>Mood</th><th>Status</th><th /></tr></thead>
-        <tbody>{visible.map((row) => <tr className="border-b border-slate-100" key={row.prediction_id}>
-          <td className="py-4 font-mono text-xs">{row.student_id}</td><td><RiskBadge level={row.stress_risk} /></td>
-          <td><RiskBadge level={row.anxiety_risk} /></td><td><RiskBadge level={row.depression_risk} /></td>
-          <td>{row.reviewed ? "Reviewed" : "Needs review"}</td><td><button className="button-secondary" onClick={() => setSelected(row)}>Open record</button></td>
-        </tr>)}</tbody>
-      </table>
-    </div>
-    {selected && <CaseDrawer row={selected} close={() => setSelected(null)} />}
-  </AppShell>;
-}
-
-function CaseDrawer({ row, close }) { const [detail, setDetail] = useState(null); const [note, setNote] = useState(""); useEffect(() => { api.get(`/counselor/students/${row.student_id}`).then((r) => setDetail(r.data)); }, [row]); async function saveNote() { await api.post(`/counselor/students/${row.student_id}/notes`, { note }); setNote(""); } return <div className="fixed inset-0 z-20 flex justify-end bg-ink/30"><aside className="h-full w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl"><div className="flex justify-between"><div><p className="eyebrow">CASE REVIEW</p><h2 className="mt-1 text-xl font-bold">{row.student_id}</h2></div><button aria-label="Close drawer" className="text-2xl" onClick={close}>×</button></div><div className="mt-6 space-y-4"><div className="rounded-xl bg-sky p-4 text-sm">Human review is required before support action. This record is pseudonymized in the analytics view.</div>{detail?.predictions?.[0] && Object.entries(detail.predictions[0].top_factors || {}).map(([target, factors]) => <div key={target}><h3 className="mb-2 font-semibold capitalize">{target.replace("_risk", "")} factors</h3>{factors.map((factor) => <div className="mb-2 rounded-lg border border-slate-200 p-3 text-sm" key={`${target}-${factor.feature}`}><span className="font-medium">{factor.label}</span><span className="ml-2 text-slate-500">{factor.direction}</span></div>)}</div>)}<textarea className="input min-h-28" placeholder="Add a confidential case note" value={note} onChange={(e) => setNote(e.target.value)} /><button className="button-primary w-full" disabled={!note.trim()} onClick={saveNote}>Save case note</button></div></aside></div>; }
-
-export function AdminPanel() { const [users, setUsers] = useState([]); const [audit, setAudit] = useState([]); const [stats, setStats] = useState(null); useEffect(() => { Promise.all([api.get("/admin/users"), api.get("/admin/audit"), api.get("/admin/stats")]).then(([u, a, s]) => { setUsers(u.data); setAudit(a.data); setStats(s.data); }); }, []); return <AppShell><PageHeading eyebrow="ADMINISTRATION" title="System oversight" description="Manage access and monitor aggregate, privacy-preserving activity." /><div className="grid gap-4 md:grid-cols-3"><div className="card"><p className="text-sm text-slate-500">Total accounts</p><p className="mt-2 text-3xl font-bold">{users.length}</p></div><div className="card"><p className="text-sm text-slate-500">Active consent records</p><p className="mt-2 text-3xl font-bold">{stats?.students_with_consent ?? "—"}</p></div><div className="card"><p className="text-sm text-slate-500">Audit events</p><p className="mt-2 text-3xl font-bold">{audit.length}</p></div></div><div className="mt-6 grid gap-6 lg:grid-cols-2"><div className="card overflow-x-auto"><h2 className="mb-4 font-bold">Users and roles</h2><table className="w-full min-w-[500px] text-left text-sm"><thead><tr className="border-b text-slate-500"><th className="py-3">Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>{users.map((u) => <tr key={u.id} className="border-b border-slate-100"><td className="py-3">{u.full_name}</td><td>{u.email}</td><td><span className="rounded-full bg-sky px-2 py-1 text-xs">{u.role}</span></td><td>{u.is_active ? "Active" : "Paused"}</td></tr>)}</tbody></table></div><div className="card overflow-x-auto"><h2 className="mb-4 font-bold">Audit log</h2><div className="space-y-3 text-sm">{audit.slice(0, 10).map((entry) => <div key={entry.id} className="border-b border-slate-100 pb-3"><p className="font-medium">{entry.action}</p><p className="text-xs text-slate-500">Actor {entry.actor_id ?? "system"} · Target {entry.target_user_id ?? "—"} · {new Date(entry.created_at).toLocaleString()}</p></div>)}</div></div></div></AppShell>; }
 
 function Field({ label, type = "text", value, onChange, hint, ...props }) { return <label className="block text-sm font-medium">{label}<input className="input mt-2" type={type} value={value} onChange={(e) => onChange(e.target.value)} {...props} />{hint && <span className="mt-1 block text-xs font-normal text-slate-500">{hint}</span>}</label>; }
 function Select({ label, options, value, onChange }) { return <label className="block text-sm font-medium">{label}<select className="input mt-2" value={value} onChange={(e) => onChange(e.target.value)}>{options.map((option) => <option key={option}>{option}</option>)}</select></label>; }

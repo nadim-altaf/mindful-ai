@@ -35,6 +35,9 @@ def _is_strong_secret(value: str) -> bool:
 
 class Settings(BaseSettings):
     database_url: str = Field(default="sqlite:///./mindful_campus.db", repr=False)
+    database_pool_size: int = Field(default=5, gt=0)
+    database_max_overflow: int = Field(default=5, ge=0)
+    database_pool_timeout_seconds: int = Field(default=10, gt=0)
     secret_key: str = Field(default="", repr=False)
     environment: str = "development"
     access_token_expire_minutes: int = Field(default=60, gt=0)
