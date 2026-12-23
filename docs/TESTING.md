@@ -1,5 +1,18 @@
 # Testing and verification
 
+## Student privacy and accessibility
+
+Web tests cover deletion confirmation, cancellation, server/network failure,
+session handling, native questionnaire keyboard interaction and assessment-only
+submission. Android unit tests cover feature descriptions and navigation
+expectations. Run browser-to-backend tests with `npm run test:e2e` from
+`frontend` against the isolated test environment.
+
+Physical validation remains necessary for Android TalkBack, system permissions,
+Guardian background behavior and deletion cleanup on a device. Also check
+questionnaire navigation and focus visibility with a keyboard and screen reader
+in a browser. Unit and browser tests do not establish physical-device behavior.
+
 ## Automated checks
 
 | Area | Command | Current result |
