@@ -68,11 +68,12 @@ class ApiPayloadSerializationTest {
         )
         val encoded = json.encodeToString(usage.toDto())
         val body = json.parseToJsonElement(encoded).jsonObject
-        assertEquals(setOf("captured_at", "total_minutes", "social_minutes", "app_breakdown", "source"), body.keys)
+        assertEquals(setOf("captured_at", "total_minutes", "social_minutes", "app_breakdown", "source", "idempotency_key"), body.keys)
         assertEquals("2026-12-18T12:00:00Z", body.getValue("captured_at").jsonPrimitive.content)
         assertEquals("60", body.getValue("total_minutes").jsonPrimitive.content)
         assertEquals("20", body.getValue("social_minutes").jsonPrimitive.content)
         assertEquals("android_usage_stats", body.getValue("source").jsonPrimitive.content)
+        assertEquals(usage.idempotencyKey, body.getValue("idempotency_key").jsonPrimitive.content)
         assertEquals("20", body.getValue("app_breakdown").jsonObject.getValue("com.example.video").jsonPrimitive.content)
     }
 

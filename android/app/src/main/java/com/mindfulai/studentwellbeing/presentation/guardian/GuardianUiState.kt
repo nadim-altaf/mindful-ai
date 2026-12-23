@@ -13,5 +13,6 @@ data class GuardianUiState(
     val socialMinutes: Long = 0L,
     val isSyncing: Boolean = false,
     val syncMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val deletionPending: Boolean = false
 )

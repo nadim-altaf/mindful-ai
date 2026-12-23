@@ -22,6 +22,11 @@ object DatabaseModule {
             database.execSQL("ALTER TABLE device_usage_records ADD COLUMN cloudConsentGeneration INTEGER")
         }
     }
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(database: SupportSQLiteDatabase) {
+            database.execSQL("ALTER TABLE device_usage_records ADD COLUMN idempotencyKey TEXT")
+        }
+    }
 
     @Provides
     @Singleton
@@ -34,6 +39,7 @@ object DatabaseModule {
             "mindful_student_wellbeing.db"
         )
             .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_2_3)
             .build()
     }
 

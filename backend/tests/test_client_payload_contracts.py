@@ -96,6 +96,8 @@ def test_prediction_deletion_usage_and_guardian_openapi_shapes() -> None:
     assert set(usage["required"]) == {"captured_at", "total_minutes", "social_minutes"}
     assert usage["properties"]["source"]["const"] == "android_usage_stats"
     assert usage["properties"]["app_breakdown"]["additionalProperties"] == {"type": "integer"}
+    assert "idempotency_key" not in usage["required"]  # Backward compatible for older Android clients.
+    assert {entry.get("format") for entry in usage["properties"]["idempotency_key"]["anyOf"]} == {"uuid", None}
     assert _response("/api/me/device-usage", "post", "201")["additionalProperties"] == {"type": "integer"}
 
     guardian = _request("/api/me/guardian/settings", "put")
@@ -195,12 +197,14 @@ def test_mobile_auth_consent_assessment_usage_and_deletion_journey(client) -> No
         "social_minutes": 20,
         "app_breakdown": {"com.example.video": 20},
         "source": "android_usage_stats",
+        "idempotency_key": "294eb2b9-1102-4b2c-950a-10e03ab08e14",
     }
     assert client.post("/api/me/device-usage", headers=headers, json=usage_payload).status_code == 403
     assert client.patch("/api/consent/device_usage", headers=headers, json={"granted": True}).status_code == 200
     usage_response = client.post("/api/me/device-usage", headers=headers, json=usage_payload)
     assert usage_response.status_code == 201
     assert isinstance(usage_response.json()["id"], int)
+    assert client.post("/api/me/device-usage", headers=headers, json=usage_payload).json() == usage_response.json()
     assert client.delete("/api/consent/device_usage", headers=headers).status_code == 200
     assert client.post("/api/me/device-usage", headers=headers, json=usage_payload).status_code == 403
 

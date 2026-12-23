@@ -8,6 +8,7 @@ import com.mindfulai.studentwellbeing.domain.model.PrivacyConsent
 import com.mindfulai.studentwellbeing.domain.model.PurposeConsentStatus
 import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.GiveConsentUseCase
+import com.mindfulcampus.guardian.GuardianSyncScheduler
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -40,7 +41,7 @@ class ConsentViewModelTest {
         access = mockk(relaxed = true)
         val statuses: ConsentStatuses = ConsentPurpose.values().associateWith { PurposeConsentStatus() }
         coEvery { check() } returns Resource.Success(PrivacyConsent(consentActive = false, purposes = statuses))
-        viewModel = ConsentViewModel(check, give, access)
+        viewModel = ConsentViewModel(check, give, access, mockk(relaxed = true))
     }
 
     @After fun tearDown() = Dispatchers.resetMain()
