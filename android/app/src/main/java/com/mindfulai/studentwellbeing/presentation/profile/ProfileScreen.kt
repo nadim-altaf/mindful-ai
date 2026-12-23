@@ -223,6 +223,8 @@ fun ProfileScreen(
                 }
             }
 
+            item { SupportResources() }
+
             // Connection Info
             item {
                 MindfulCard(containerColor = MaterialTheme.colorScheme.surface) {

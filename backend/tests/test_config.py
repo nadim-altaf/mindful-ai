@@ -77,3 +77,22 @@ def test_development_keeps_local_defaults() -> None:
     settings = Settings(_env_file=None, environment="development")
     assert settings.secret_key
     assert settings.pseudonym_salt
+
+
+@pytest.mark.parametrize("overrides", [
+    {"environment": "prodution"},
+    {"smtp_username": "user", "smtp_password": ""},
+    {"smtp_host": "mail.invalid", "smtp_sender": ""},
+    {"access_token_expire_minutes": 0},
+    {"smtp_port": 65536},
+])
+def test_invalid_operational_configuration_is_rejected(overrides):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **overrides)
+
+
+def test_production_requires_secure_reset_delivery_configuration():
+    with pytest.raises(ValidationError, match="STARTTLS"):
+        production_settings(smtp_host="mail.invalid", smtp_sender="service@example.edu", smtp_starttls=False)
+    with pytest.raises(ValidationError, match="PASSWORD_RESET_URL"):
+        production_settings(password_reset_url="http://app.mindfulai.edu/reset")

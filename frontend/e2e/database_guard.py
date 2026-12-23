@@ -50,14 +50,15 @@ def initialize() -> None:
     if database.exists():
         raise RuntimeError("Refusing to reuse an existing E2E database file.")
 
-    # Import the model declarations before create_all, and only after the path
-    # guard has verified the dedicated temporary database.
-    from backend.app.database import Base, engine
-    from backend.app import models as _models  # noqa: F401
+    # Run the same migrations as deployment, only against the guarded path.
+    from alembic import command
+    from alembic.config import Config
+    from backend.app.database import engine
 
     if Path(engine.url.database).resolve() != database:
         raise RuntimeError("Backend SQLAlchemy engine does not target the guarded E2E database.")
-    Base.metadata.create_all(engine)
+    config = Config(str(Path(__file__).resolve().parents[2] / "backend" / "alembic.ini"))
+    command.upgrade(config, "head")
 
 
 def install_delete_failure() -> None:

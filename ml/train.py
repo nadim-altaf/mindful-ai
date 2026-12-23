@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from sklearn.base import clone
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,10 @@ from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
 from .generate_synthetic_data import FEATURE_COLUMNS, TARGET_COLUMNS, generate_dataset
+from .evaluation import (
+    build_evaluation_report, describe_pipeline, record_training_run, write_evaluation_report,
+)
+from .evaluation_metrics import synthetic_diagnostics
 from .provenance import write_provenance
 
 CATEGORICAL_FEATURES = ["gpa_trend", "department_group"]
@@ -92,32 +97,48 @@ def train_models(
     artifact_dir.mkdir(parents=True, exist_ok=True)
     x = data[FEATURE_COLUMNS]
     report: dict[str, Any] = {}
+    diagnostics = {} if (source_type, label_source) == ("synthetic_generated", "rule_derived") else None
+    configuration = {
+        "seed": seed,
+        "holdout": {"test_fraction": 0.2, "stratify": "per_target", "random_state": seed},
+        "cross_validation": {"type": "StratifiedKFold", "folds": 5, "shuffle": True, "random_state": seed},
+        "selection": ["recall", "f1", "roc_auc"],
+        "scoring": ["accuracy", "precision_macro", "recall_macro", "f1_macro", "roc_auc_ovr_macro"],
+        "pipelines": {},
+    }
+    scoring = {
+        "accuracy": "accuracy", "precision": "precision_macro", "recall": "recall_macro",
+        "f1": "f1_macro", "roc_auc": _roc_auc,
+    }
     x_train, x_test, y_train, y_test = {}, {}, {}, {}
     for target in TARGET_COLUMNS:
         x_train[target], x_test[target], y_train[target], y_test[target] = train_test_split(
-            x, data[target], test_size=0.2, stratify=data[target], random_state=seed
+            x, data[target], test_size=configuration["holdout"]["test_fraction"],
+            stratify=data[target], random_state=configuration["holdout"]["random_state"]
         )
-        cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
+        cv = StratifiedKFold(n_splits=configuration["cross_validation"]["folds"],
+                             shuffle=configuration["cross_validation"]["shuffle"],
+                             random_state=configuration["cross_validation"]["random_state"])
         candidates: dict[str, Any] = {}
+        pipelines = {}
         label_map = {"Low": 0, "Moderate": 1, "High": 2}
         encoded_train = y_train[target].map(label_map)
         for name, estimator in make_models(seed).items():
             pipeline = build_pipeline(estimator, seed)
+            description = describe_pipeline(pipeline)
+            if name in configuration["pipelines"] and configuration["pipelines"][name] != description:
+                raise ValueError("Inconsistent candidate configuration across targets")
+            configuration["pipelines"][name] = description
+            pipelines[name] = pipeline
             candidate_y = encoded_train if name == "xgboost" else y_train[target]
             scores = cross_validate(
                 pipeline, x_train[target], candidate_y, cv=cv,
-                scoring={
-                    "accuracy": "accuracy",
-                    "precision": "precision_macro",
-                    "recall": "recall_macro",
-                    "f1": "f1_macro",
-                    "roc_auc": _roc_auc,
-                },
+                scoring=scoring,
                 n_jobs=1,
             )
             candidates[name] = {metric: float(np.mean(scores[f"test_{metric}"])) for metric in ["accuracy", "precision", "recall", "f1", "roc_auc"]}
-        best_name = max(candidates, key=lambda name: (candidates[name]["recall"], candidates[name]["f1"], candidates[name]["roc_auc"]))
-        best_pipeline = build_pipeline(make_models(seed)[best_name], seed).fit(
+        best_name = max(candidates, key=lambda name: tuple(candidates[name][metric] for metric in configuration["selection"]))
+        best_pipeline = clone(pipelines[best_name]).fit(
             x_train[target], encoded_train if best_name == "xgboost" else y_train[target]
         )
         predictions = best_pipeline.predict(x_test[target])
@@ -149,6 +170,14 @@ def train_models(
         plt.close(figure)
         figure, axis = plt.subplots(figsize=(5, 4))
         probabilities = best_pipeline.predict_proba(x_test[target])
+        if diagnostics is not None:
+            classes = list(best_pipeline.classes_)
+            if best_name == "xgboost":
+                reverse_labels = {value: key for key, value in label_map.items()}
+                classes = [reverse_labels[int(value)] for value in classes]
+            diagnostics[target] = synthetic_diagnostics(
+                y_test[target], probabilities, classes, data.loc[x_test[target].index]
+            )
         for class_index, class_name in enumerate(["Low", "Moderate", "High"]):
             actual = (y_test[target] == class_name).astype(int)
             from sklearn.metrics import RocCurveDisplay
@@ -191,7 +220,7 @@ def train_models(
         )
         report[target] = {"best_model": best_name, "cross_validation": candidates, "test_metrics": metrics}
     (artifact_dir / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    write_provenance(
+    provenance = write_provenance(
         artifact_dir,
         data,
         source_type=source_type,
@@ -203,6 +232,11 @@ def train_models(
         source_type=source_type,
         label_source=label_source,
     )
+    run = record_training_run(data=data, seed=seed, configuration=configuration, provenance=provenance,
+                              metrics=report, artifact_dir=artifact_dir, diagnostics=diagnostics)
+    evaluation = build_evaluation_report(data, seed=seed, configuration=configuration, provenance=provenance,
+                                         metrics=report, run=run, artifact_dir=artifact_dir, diagnostics=diagnostics)
+    write_evaluation_report(artifact_dir / "evaluation.json", evaluation)
     return report
 
 
@@ -210,14 +244,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train wellbeing risk models.")
     parser.add_argument("--data", type=Path)
     parser.add_argument("--artifacts", type=Path, default=Path("ml/artifacts"))
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if args.data:
         data = pd.read_csv(args.data)
         source_type, label_source = "unverified_external_data", "unverified"
     else:
-        data = generate_dataset()
+        data = generate_dataset(seed=args.seed)
         source_type, label_source = "synthetic_generated", "rule_derived"
-    train_models(data, args.artifacts, source_type=source_type, label_source=label_source)
+    train_models(data, args.artifacts, seed=args.seed, source_type=source_type, label_source=label_source)
 
 
 if __name__ == "__main__":

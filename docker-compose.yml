@@ -5,15 +5,24 @@ services:
       - "8080:8000"
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      DATABASE_URL: ${DATABASE_URL:?Set a PostgreSQL DATABASE_URL targeting postgres}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       PSEUDONYM_SALT: ${PSEUDONYM_SALT:?Set PSEUDONYM_SALT in .env}
-      MODEL_DIR: ml/artifacts
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS}
+      MODEL_DIR: ${MODEL_DIR:-ml/artifacts}
+      MODEL_GOVERNANCE_PUBLIC_KEY_PATH: ${MODEL_GOVERNANCE_PUBLIC_KEY_PATH:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_SENDER: ${SMTP_SENDER:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      PASSWORD_RESET_URL: ${PASSWORD_RESET_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5

@@ -2,4 +2,14 @@
     <string name="app_name">Mindful AI</string>
     <string name="app_full_title">Mindful AI - Student Wellbeing</string>
     <string name="accessibility_service_description">Shows a reversible wellbeing reminder when a student voluntarily reaches an app limit.</string>
+    <string name="support_title">Human support</string>
+    <string name="support_title_es">Apoyo humano</string>
+    <string name="support_language">Support language</string>
+    <string name="support_language_es">Idioma del apoyo</string>
+    <string name="support_options">Consider talking with someone you trust or contacting your campus counseling service directly.</string>
+    <string name="support_options_es">Considera hablar con alguien de confianza o contactar directamente con el servicio de orientación de tu campus.</string>
+    <string name="support_urgent">If you are in immediate danger, contact your local emergency services.</string>
+    <string name="support_urgent_es">Si estás en peligro inmediato, contacta con los servicios de emergencia locales.</string>
+    <string name="support_privacy">This page does not contact anyone or share your check-ins. You choose what to share. MINDFUL AI does not provide diagnoses.</string>
+    <string name="support_privacy_es">Esta página no contacta a nadie ni comparte tus respuestas. Tú decides qué compartir. MINDFUL AI no ofrece diagnósticos.</string>
 </resources>
