@@ -12,7 +12,8 @@ fun DeviceUsageSummary.toEntity(isSynced: Boolean = this.isSynced): DeviceUsageE
         socialMinutes = socialMinutes,
         appBreakdown = appBreakdown,
         isSynced = isSynced,
-        source = source
+        source = source,
+        idempotencyKey = idempotencyKey
     )
 
 fun DeviceUsageEntity.toDomain(): DeviceUsageSummary =
@@ -23,7 +24,8 @@ fun DeviceUsageEntity.toDomain(): DeviceUsageSummary =
         socialMinutes = socialMinutes,
         appBreakdown = appBreakdown,
         isSynced = isSynced,
-        source = source
+        source = source,
+        idempotencyKey = idempotencyKey
     )
 
 fun DeviceUsageSummary.toDto(): DeviceUsageSummaryRequestDto =
@@ -32,5 +34,6 @@ fun DeviceUsageSummary.toDto(): DeviceUsageSummaryRequestDto =
         totalMinutes = totalMinutes,
         socialMinutes = socialMinutes,
         appBreakdown = appBreakdown,
-        source = source
+        source = source,
+        idempotencyKey = idempotencyKey ?: error("A persisted usage record must have an idempotency key before upload.")
     )

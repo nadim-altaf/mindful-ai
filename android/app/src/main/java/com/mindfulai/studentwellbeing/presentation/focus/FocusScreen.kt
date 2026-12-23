@@ -36,12 +36,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.mindfulai.studentwellbeing.presentation.common.MindfulBadge
 import com.mindfulai.studentwellbeing.presentation.common.MindfulButton
 import com.mindfulai.studentwellbeing.presentation.common.MindfulCard
@@ -56,6 +61,10 @@ fun FocusScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    var hasHandledInitialResume by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (hasHandledInitialResume) viewModel.refresh() else hasHandledInitialResume = true
+    }
 
     Scaffold(
         topBar = {

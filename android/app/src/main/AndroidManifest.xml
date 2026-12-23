@@ -14,6 +14,15 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.MindfulCampus">
 
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+        </provider>
+
         <activity
             android:name="com.mindfulai.studentwellbeing.presentation.MainActivity"
             android:exported="true"

@@ -36,6 +36,19 @@ def run_migrations(database_url: str, revision: str = "head") -> None:
     )
 
 
+def downgrade_migrations(database_url: str, revision: str) -> None:
+    environment = os.environ.copy()
+    environment["DATABASE_URL"] = database_url
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(ROOT / "backend" / "alembic.ini"), "downgrade", revision],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     database_path = tmp_path / "legacy.db"
     database_url = f"sqlite:///{database_path.as_posix()}"
@@ -49,6 +62,8 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
         connection.exec_driver_sql("ALTER TABLE model_registry DROP COLUMN provenance_sha256")
         connection.exec_driver_sql("DROP INDEX ix_refresh_tokens_family_id")
         connection.exec_driver_sql("ALTER TABLE refresh_tokens DROP COLUMN family_id")
+        connection.exec_driver_sql("DROP INDEX uq_device_usage_user_idempotency_key")
+        connection.exec_driver_sql("ALTER TABLE device_usage_summaries DROP COLUMN idempotency_key")
         connection.execute(
             User.__table__.insert().values(
                 email="legacy@example.com",
@@ -70,7 +85,7 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0012_model_provenance_lineage",)
+        ).fetchone() == ("0013_device_usage_idempotency",)
         assert connection.execute(
             "SELECT email FROM users"
         ).fetchone() == ("legacy@example.com",)
@@ -80,6 +95,7 @@ def test_legacy_sqlite_schema_is_reconciled_without_losing_data(tmp_path):
         assert "model_version" in {row[1] for row in connection.execute("PRAGMA table_info(risk_predictions)")}
         assert "provenance_sha256" in {row[1] for row in connection.execute("PRAGMA table_info(model_registry)")}
         assert "family_id" in {row[1] for row in connection.execute("PRAGMA table_info(refresh_tokens)")}
+        assert "idempotency_key" in {row[1] for row in connection.execute("PRAGMA table_info(device_usage_summaries)")}
         assert "counselor_student_assignments" in {
             row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
@@ -121,7 +137,7 @@ def test_fresh_sqlite_database_runs_all_migrations(tmp_path):
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0012_model_provenance_lineage",)
+        ).fetchone() == ("0013_device_usage_idempotency",)
         assert {
             row[0]
             for row in connection.execute(
@@ -144,13 +160,17 @@ def test_revision_0010_upgrades_to_head_without_losing_existing_rows(tmp_path):
             "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) "
             "VALUES (1, 'synthetic-token-hash', '2099-01-01 00:00:00')"
         )
+        connection.execute(
+            "INSERT INTO device_usage_summaries (user_id, captured_at, total_minutes, social_minutes, app_breakdown, source) "
+            "VALUES (1, '2026-11-01 10:00:00', 10, 2, '{}', 'android_usage_stats')"
+        )
         connection.commit()
 
     run_migrations(database_url)
 
     with sqlite3.connect(database_path) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0012_model_provenance_lineage",
+            "0013_device_usage_idempotency",
         )
         assert connection.execute("SELECT email FROM users WHERE id = 1").fetchone() == (
             "synthetic-0010@example.invalid",
@@ -160,6 +180,41 @@ def test_revision_0010_upgrades_to_head_without_losing_existing_rows(tmp_path):
             None,
         )
         assert connection.execute("SELECT COUNT(*) FROM counselor_student_assignments").fetchone() == (0,)
+        assert connection.execute("SELECT total_minutes, idempotency_key FROM device_usage_summaries WHERE user_id = 1").fetchone() == (10, None)
+
+
+def test_revision_0012_adds_unique_user_scoped_key_and_downgrade_preserves_usage(tmp_path):
+    database_path = tmp_path / "revision-0012-usage.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    run_migrations(database_url, "0012_model_provenance_lineage")
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "INSERT INTO users (email, password_hash, full_name, role, is_active, failed_login_attempts) "
+            "VALUES ('synthetic-usage@example.invalid', 'test-hash', 'Synthetic', 'student', 1, 0)"
+        )
+        connection.execute(
+            "INSERT INTO device_usage_summaries (user_id, captured_at, total_minutes, social_minutes, app_breakdown, source) "
+            "VALUES (1, '2026-11-01 10:00:00', 10, 2, '{}', 'android_usage_stats')"
+        )
+        connection.commit()
+
+    run_migrations(database_url)
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT total_minutes, idempotency_key FROM device_usage_summaries").fetchone() == (10, None)
+        connection.execute(
+            "UPDATE device_usage_summaries SET idempotency_key='294eb2b9-1102-4b2c-950a-10e03ab08e14' WHERE id=1"
+        )
+        connection.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO device_usage_summaries (user_id, captured_at, total_minutes, social_minutes, app_breakdown, source, idempotency_key) "
+                "VALUES (1, '2026-11-02 10:00:00', 5, 2, '{}', 'android_usage_stats', '294eb2b9-1102-4b2c-950a-10e03ab08e14')"
+            )
+
+    downgrade_migrations(database_url, "0012_model_provenance_lineage")
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT total_minutes FROM device_usage_summaries WHERE id=1").fetchone() == (10,)
+        assert "idempotency_key" not in {row[1] for row in connection.execute("PRAGMA table_info(device_usage_summaries)")}
         assert connection.execute("SELECT model_version FROM risk_predictions").fetchone() is None
 
 

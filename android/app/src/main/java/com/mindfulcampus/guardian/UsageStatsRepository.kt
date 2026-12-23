@@ -6,9 +6,6 @@ import android.content.pm.ApplicationInfo
 import java.util.Calendar
 
 class UsageStatsRepository(private val context: Context) {
-    private val usageManager =
-        context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-
     fun today(): UsageSnapshot {
         val start = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -16,11 +13,22 @@ class UsageStatsRepository(private val context: Context) {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val stats = usageManager.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            start,
-            System.currentTimeMillis()
-        )
+        val empty = UsageSnapshot(start, 0L, 0L, emptyList())
+        if (!GuardianPreferences.mayReadUsage(
+                hasUsageAccess = GuardianPreferences.hasUsageAccess(context),
+                deletionPending = GuardianPreferences.isDataDeletionPending(context)
+            )) return empty
+        val usageManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return empty
+        val stats = try {
+            usageManager.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                start,
+                System.currentTimeMillis()
+            ).orEmpty()
+        } catch (_: SecurityException) {
+            return empty
+        }
         val apps = stats.mapNotNull { stat ->
             if (stat.totalTimeInForeground <= 0L) return@mapNotNull null
             val info = runCatching {

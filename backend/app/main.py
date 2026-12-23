@@ -1150,11 +1150,83 @@ def save_device_usage(
         raise HTTPException(status_code=422, detail="Social usage cannot exceed total usage.")
     if sum(payload.app_breakdown.values()) > payload.total_minutes:
         raise HTTPException(status_code=422, detail="App usage cannot exceed total usage.")
-    row = DeviceUsageSummary(user_id=user.id, **payload.model_dump())
+    values = payload.model_dump(exclude={"idempotency_key"})
+    key = str(payload.idempotency_key) if payload.idempotency_key is not None else None
+    if key is not None:
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+        elif dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        else:
+            dialect_insert = None
+        if dialect_insert is not None:
+            # Atomic insert-or-observe: the unique index arbitrates races without
+            # a query-before-insert window. SQLite and PostgreSQL both support
+            # this conflict target; other engines use the IntegrityError path.
+            statement = dialect_insert(DeviceUsageSummary).values(
+                user_id=user.id,
+                idempotency_key=key,
+                **values,
+            ).on_conflict_do_nothing(index_elements=["user_id", "idempotency_key"])
+            db.execute(statement)
+            db.commit()
+            existing = db.scalar(select(DeviceUsageSummary).where(
+                DeviceUsageSummary.user_id == user.id,
+                DeviceUsageSummary.idempotency_key == key,
+            ))
+            if existing is None:
+                raise HTTPException(status_code=500, detail="Usage record could not be confirmed.")
+            if not _usage_payload_matches(existing, values):
+                raise HTTPException(status_code=409, detail="Idempotency key was already used with a different payload.")
+            return {"id": existing.id}
+
+        existing = db.scalar(select(DeviceUsageSummary).where(
+            DeviceUsageSummary.user_id == user.id,
+            DeviceUsageSummary.idempotency_key == key,
+        ))
+        if existing is not None:
+            if _usage_payload_matches(existing, values):
+                return {"id": existing.id}
+            raise HTTPException(status_code=409, detail="Idempotency key was already used with a different payload.")
+    row = DeviceUsageSummary(user_id=user.id, idempotency_key=key, **values)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The uniqueness constraint is the concurrency boundary. A concurrent
+        # request may win after the lookup above; reload its row after rollback.
+        db.rollback()
+        if key is None:
+            raise
+        existing = db.scalar(select(DeviceUsageSummary).where(
+            DeviceUsageSummary.user_id == user.id,
+            DeviceUsageSummary.idempotency_key == key,
+        ))
+        if existing is None:
+            raise
+        if not _usage_payload_matches(existing, values):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used with a different payload.")
+        return {"id": existing.id}
     db.refresh(row)
     return {"id": row.id}
+
+
+def _usage_payload_matches(row: DeviceUsageSummary, values: dict) -> bool:
+    """Compare only the persisted, non-sensitive aggregate fields for idempotent replay."""
+    row_captured = row.captured_at
+    incoming_captured = values["captured_at"]
+    if row_captured.tzinfo is None:
+        row_captured = row_captured.replace(tzinfo=timezone.utc)
+    if incoming_captured.tzinfo is None:
+        incoming_captured = incoming_captured.replace(tzinfo=timezone.utc)
+    return (
+        row_captured.astimezone(timezone.utc) == incoming_captured.astimezone(timezone.utc)
+        and row.total_minutes == values["total_minutes"]
+        and row.social_minutes == values["social_minutes"]
+        and row.app_breakdown == values["app_breakdown"]
+        and row.source == values["source"]
+    )
 
 
 @app.get("/api/me/recommendations")

@@ -5,11 +5,11 @@
 | Component | Integration boundary | Auth/privacy boundary | Automated coverage |
 |---|---|---|---|
 | React web | Axios uses `/api`; Vite development proxy / deployment web server forwards to FastAPI. Assessment submit calls `/consent`, `/surveys`, optionally `/lifestyle`, then `/predictions/run` with IDs returned by that submission. | Browser access token plus refresh cookie; per-purpose consent checked in UI and enforced by FastAPI. | Vitest covers consent-gated assessment-only and full submission behavior, exact returned record IDs, navigation and deletion handling. New Python contract tests compare Axios HTTP methods/paths with FastAPI routes. |
-| Android | Retrofit `MindfulAiApi` and Guardian Retrofit API use Gradle-configured `BuildConfig.API_BASE_URL` and `api/...` routes. Repository/use-case layer mediates app operations. | Keystore-backed token store/interceptor and refresh coordination; purpose-specific consent and deletion-pending checks gate cloud work. | JVM unit tests cover auth/token refresh, consent, deletion cleanup, usage queue and Guardian upload policies. New Python contract tests compare Retrofit methods/paths with FastAPI routes. |
+| Android | Retrofit `MindfulAiApi` uses Gradle-configured `BuildConfig.API_BASE_URL`; the unique periodic Guardian Worker invokes the same authenticated API and usage repository as foreground flows. | WorkManager receives no credentials. The Worker reads the encrypted main `TokenDataStore`, uses the normal auth interceptor/serialized token refresh, and rechecks local/server device-usage consent, Usage Access, Guardian mode, and deletion-pending state. | JVM tests cover token/session, consent, deletion, usage key persistence/retry, and Guardian gates. API 35 emulator CI runs a Compose login-screen test; physical permission, scheduler, Doze and OEM behavior still need device validation. |
 | FastAPI | `/api` routes expose auth, consent, surveys/lifestyle, predictions, device usage, Companion, planner, counselor and admin operations. | Dependencies verify session/role; handlers enforce ownership, explicit assignments and consent; model registry/provenance gates individualized output. | Isolated TestClient API tests use a per-test in-memory SQLite database and cover auth, consent, exact prediction binding, deletion and authorization. Migration tests use temporary databases. |
 | Database / migrations | SQLAlchemy models and Alembic migrations; tests use isolated in-memory or temporary SQLite databases. Production is configured separately. | User ownership and foreign-key constraints; consent and prediction lineage are persisted server-side. | Backend API and migration suites. No project development or production database is used by these tests. |
 | ML governance | FastAPI checks registered model state; ML loader verifies signed provenance and artifact snapshots before deserialization. | Synthetic/unknown models cannot generate individualized student predictions. | ML provenance, tamper, safety-gate and backend prediction tests. |
-| Guardian | Android UsageStats/AccessibilityService collects local usage and WorkManager synchronizes permitted records to FastAPI. | Runtime Android permissions, explicit device-usage consent, deletion-pending state and upload-time rechecks. | JVM tests cover pure policy/worker upload gates. OS permission behavior and background scheduling need device validation. |
+| Guardian | Android UsageStats/AccessibilityService collects local usage. Foreground sync and the unique periodic Worker both use the main usage repository. | Runtime Usage Access, optional AccessibilityService enablement, explicit device-usage consent, authenticated session, Guardian mode and deletion-pending checks are evaluated at execution time. | JVM tests cover repository and policy gates. Emulator CI covers only the login screen; permission UI, WorkManager execution, Doze, OEM battery policy, reboot and physical background behavior still need a real-device session. |
 
 ### API route and payload contract checks
 
@@ -42,18 +42,52 @@ token DTOs ignore that extra response field and keep email from the submitted
 login/register request or their existing stored session. Guardian's separate
 Retrofit serializer is tested through the same helper used to configure it.
 
+### Device usage upload idempotency
+
+New Android usage rows receive a random UUID before persistence. Every upload
+retry of that row reuses its key; Room schema version 3 adds a nullable column
+so older local records remain intact. An older pending row receives a key once,
+persisted before its next upload. Consent generations still prevent records
+created before withdrawal from uploading after re-consent.
+
+Alembic migration `0013_device_usage_idempotency` adds a nullable UUID field and
+a unique index over `(user_id, idempotency_key)`. Repeating a key and identical
+aggregate payload returns the original record ID; reusing it for a different
+payload for that user returns HTTP 409. The database uniqueness boundary handles
+concurrent requests. Keys are user-scoped, so users do not see or interfere with
+each other's records. Older clients that omit the key remain accepted but do
+not receive duplicate suppression. The migration preserves existing rows with
+`NULL` keys; downgrade drops the key/index without deleting usage records.
+
+The Worker uses the app's Hilt `MindfulAiApi`, encrypted `TokenDataStore`,
+`TokenAuthenticator`, and `UsageRepository`; no token is placed in WorkManager
+input. `GuardianSyncScheduler` owns one unique six-hour periodic job with a
+connected-network constraint and exponential backoff. It schedules only while
+the encrypted session, explicit local device-usage consent, Usage Access, and
+Guardian mode are active. It cancels that unique job when a required gate closes.
+At execution the Worker confirms server consent, drains pending rows before
+collecting a fresh snapshot, and rechecks local gates before every upload.
+Transient network, HTTP 408/429, and server errors retry up to the existing cap
+for a scheduled execution; permanent client errors end that attempt.
+
+If the server accepted an upload but the response was lost, the row remains
+pending and a later retry uses the same key to retrieve the original server
+record. No development or production database was migrated for this change;
+Alembic upgrade, downgrade, and duplicate/concurrency tests use isolated
+temporary SQLite databases.
+
 Run it with:
 
 ```powershell
 python -m pytest backend/tests/test_client_api_contracts.py backend/tests/test_client_payload_contracts.py -q
 ```
 
-CI reports the backend/ML regression suite, API route contracts, and API payload
-contracts as separate steps. Frontend Vitest/build and Android JVM tests/debug
-build remain separate jobs. The repository has no configured browser automation
-runner, Android emulator, or connected-device job, so no browser/device E2E result
-is claimed by those jobs. A separate `Browser-to-backend E2E` CI job runs the real
-React app and FastAPI process together in Chromium.
+CI reports backend/ML regression, API route/payload contracts, frontend
+Vitest/build, Android JVM tests/debug build, Android emulator instrumentation,
+and browser E2E as independently visible jobs. Emulator instrumentation proves
+only the tests run in that emulator image; it is not evidence of manufacturer-
+specific physical behavior. The separate `Browser-to-backend E2E` job runs the
+real React app and FastAPI process together in Chromium.
 
 ### Real browser-to-backend E2E
 
@@ -114,7 +148,9 @@ device battery behavior still require manual device validation.
   failure and device cleanup/recovery behavior.
 - **Guardian:** Android unit tests cover consent/deletion gates and upload policy;
   OS-level Usage Access, AccessibilityService, WorkManager and manufacturer power
-  management cannot be fully represented by the JVM test suite.
+  management cannot be fully represented by the JVM test suite. See
+  [Android device validation](PHASE_6_ANDROID_DEVICE_VALIDATION.md) for the
+  emulator evidence and physical-device checklist.
 - **Counselor access:** backend tests cover explicit assignment, ownership,
   revocation and role boundaries. The web counselor UI consumes those APIs.
 
