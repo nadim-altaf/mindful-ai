@@ -52,7 +52,52 @@ CI reports the backend/ML regression suite, API route contracts, and API payload
 contracts as separate steps. Frontend Vitest/build and Android JVM tests/debug
 build remain separate jobs. The repository has no configured browser automation
 runner, Android emulator, or connected-device job, so no browser/device E2E result
-is claimed.
+is claimed by those jobs. A separate `Browser-to-backend E2E` CI job runs the real
+React app and FastAPI process together in Chromium.
+
+### Real browser-to-backend E2E
+
+The browser suite uses `@playwright/test` and never mocks Axios or backend
+responses. Run it from `frontend` with:
+
+```powershell
+npm ci
+$env:PLAYWRIGHT_BROWSERS_PATH = (Join-Path $PWD ".playwright-browsers")
+npx playwright install chromium
+npm run test:e2e
+```
+
+For shells other than PowerShell, export `PLAYWRIGHT_BROWSERS_PATH` to
+`frontend/.playwright-browsers` before installing and running the suite.
+
+On Linux, install the Playwright system dependencies with
+`npx playwright install --with-deps chromium`. The launcher creates a unique
+`mindful-ai-e2e-*` directory under the operating-system temporary directory for
+each run. A Python guard refuses to initialize unless `DATABASE_URL` is a
+file-backed SQLite database named `e2e.sqlite3` inside that directory and
+`MODEL_DIR` points to its empty model folder. It overrides inherited database,
+model, secret, SMTP, and environment settings before importing FastAPI, creates
+only that temporary schema, and deletes the temporary directory after stopping
+the backend and frontend processes. It does not use Alembic against any existing
+database. Prediction tests therefore run with no registered or approved model and
+assert the backend's fail-closed response.
+
+Playwright checks real UI navigation and HTTP requests for registration, login,
+logout and invalid credentials; assessment-only consent with no lifestyle or
+prediction request; consented assessment/lifestyle submission with the exact
+returned record IDs in the prediction request; and confirmed data deletion,
+old-session rejection, and a controlled backend deletion failure that leaves the
+session usable. The failure case installs a trigger only in the isolated E2E
+database. Browser traces, screenshots, videos, application logs, and database
+files are not uploaded as CI artifacts; generated browser and test output paths
+are git-ignored.
+
+Coverage still does not automate every web feature (including journal,
+Companion, planner, Guardian settings, counselor workflows, password reset, or
+all network interruption states). Browser E2E is separate from unit tests, the
+TestClient backend integration journey, API route/payload contracts, and Android
+JVM tests. Physical Android permissions, background scheduling, TalkBack, and
+device battery behavior still require manual device validation.
 
 ## Journey coverage and boundaries
 
