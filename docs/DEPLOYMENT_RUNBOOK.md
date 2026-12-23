@@ -36,6 +36,9 @@ The migration command writes to the configured database. Verify the target and t
 
 ## Release checks
 
+For the release-candidate evidence checklist and outstanding external
+validation, see [Phase 12 release candidate evidence](PHASE_12_RELEASE_CANDIDATE.md).
+
 ### Disposable PostgreSQL verification
 
 The deployment-readiness CI job builds both Compose images and runs
