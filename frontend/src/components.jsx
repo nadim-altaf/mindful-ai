@@ -9,15 +9,15 @@ export function AppShell({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const links = user?.role === "student"
-    ? [["/student/survey", "Check-in"], ["/student/summary", "My summary"], ["/student/focus", "Focus mode"], ["/student/planner", "Study planner"]]
+    ? [["/student/survey", "Check-in"], ["/student/summary", "My summary"], ["/student/focus", "Focus mode"], ["/student/planner", "Study planner"], ["/student/support", "Human support"]]
     : user?.role === "counselor"
       ? [["/counselor", "Counselor dashboard"]]
       : [["/admin", "Admin panel"]];
   return <div className="min-h-screen bg-mist text-ink">
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-4">
         <Link to="/" className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-teal text-xl text-white">✦</span><span><strong className="block text-lg">Mindful Campus</strong><small className="text-slate-500">Student wellbeing</small></span></Link>
-        {user && <div className="flex items-center gap-4"><nav className="hidden gap-2 sm:flex">{links.map(([to, label]) => <NavLink key={to} to={to} className={({ isActive }) => `rounded-lg px-3 py-2 text-sm ${isActive ? "bg-sky font-semibold text-ink" : "text-slate-600 hover:bg-slate-50"}`}>{label}</NavLink>)}</nav><button className="button-secondary" onClick={() => { logout(); navigate("/login"); }}>Sign out</button></div>}
+        {user && <><button className="button-secondary" onClick={() => { logout(); navigate("/login"); }}>Sign out</button><nav aria-label="Main navigation" className="flex w-full flex-wrap gap-1 sm:w-auto sm:gap-2">{links.map(([to, label]) => <NavLink key={to} to={to} className={({ isActive }) => `rounded-lg px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 ${isActive ? "bg-sky font-semibold text-ink" : "text-slate-600 hover:bg-slate-50"}`}>{label}</NavLink>)}</nav></>}
       </div>
     </header>
     <main className="mx-auto flex min-h-[calc(100vh-153px)] max-w-7xl flex-col px-5 py-8">{children}</main>

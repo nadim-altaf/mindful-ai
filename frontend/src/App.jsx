@@ -13,6 +13,7 @@ const CounselorDashboard = page("CounselorDashboard");
 const AdminPanel = page("AdminPanel");
 const GuardianDashboard = lazy(() => import("./GuardianDashboard").then((module) => ({ default: module.GuardianDashboard })));
 const Planner = lazy(() => import("./Planner").then((module) => ({ default: module.Planner })));
+const SupportResources = lazy(() => import("./SupportResources").then((module) => ({ default: module.SupportResources })));
 
 function Home() {
   const { user } = useAuth();
@@ -32,6 +33,7 @@ export function App() {
     <Route path="/student/summary" element={<ProtectedRoute roles={["student"]}><StudentSummary /></ProtectedRoute>} />
     <Route path="/student/focus" element={<ProtectedRoute roles={["student"]}><GuardianDashboard /></ProtectedRoute>} />
     <Route path="/student/planner" element={<ProtectedRoute roles={["student"]}><Planner /></ProtectedRoute>} />
+    <Route path="/student/support" element={<ProtectedRoute roles={["student"]}><SupportResources /></ProtectedRoute>} />
     <Route path="/counselor" element={<ProtectedRoute roles={["counselor", "admin"]}><CounselorDashboard /></ProtectedRoute>} />
     <Route path="/admin" element={<ProtectedRoute roles={["admin"]}><AdminPanel /></ProtectedRoute>} />
     <Route path="/403" element={<div className="rounded-2xl bg-white p-8 text-center"><h1 className="text-2xl font-bold">Access restricted</h1><p className="mt-2 text-slate-600">This area is not available for the current role.</p></div>} />
