@@ -21,6 +21,48 @@ The training pipeline can generate a separate synthetic dataset. Those records a
 - Training manifests record data source type, label source, row count, normalized dataset SHA-256, and model artifact SHA-256 values. Raw training rows are not copied into the manifest.
 - Current checked-in legacy artifact lineage is unknown and is treated as unavailable until it can be verified.
 
+## Reproducible evaluation reports
+
+The existing trainer writes `evaluation.json` alongside its artifacts and
+`metrics.json`. Schema version 1 records the normalized dataset digest, source
+and label classification, row count, seed, split strategy, feature schema,
+bundle identity, artifact hashes, aggregate cross-validation and held-out
+metrics, dependency versions, and interpretation limits. Unknown source
+classifications are reported as unverified. The report omits raw rows and
+does not authorize predictions. Existing manifests remain the governance
+boundary.
+
+The trainer captures the actual unfitted pipeline parameters, split settings,
+selection criteria and seed in a structured in-process training receipt.
+The report checks the receipt against the dataset, configuration, metrics,
+manifest and artifact bytes. A SHA-256 fingerprint identifies the canonical
+configuration. This receipt is an integrity check within the training process,
+not a signed attestation or proof of dataset origin. Source classifications are
+declared by the caller and remain independently unverified. Only synthetic
+declarations receive the research-only label; other sources remain unverified.
+Neither status grants prediction permission.
+
+For a synthetic run from the project root, use
+`python -m ml.train --seed 42 --artifacts <new-local-directory>` in the pinned
+environment. The seed controls synthetic generation, splitting, cross-validation,
+resampling and model random states. Preprocessing and SMOTE run inside each
+training pipeline fold; the held-out split is reserved for final metrics.
+Use a new local output directory to avoid overwriting existing artifacts.
+Record the report and environment when comparing runs. Compare aggregate
+metrics with an absolute tolerance of `1e-10` for the deterministic logistic
+regression fixture in the test suite. Other estimators, hardware and numerical
+libraries can introduce differences; identical artifact bytes across platforms
+are not guaranteed.
+
+Synthetic evaluation demonstrates that the pipeline can reproduce metrics for
+the generator's rule-derived labels. It cannot establish clinical validity,
+real-world accuracy, fairness or benefit for students. These reports do not
+change the restrictions on synthetic or unverified models.
+
+If report generation fails, earlier artifacts, metrics or manifests may already
+exist. Treat that output directory as incomplete and use a fresh directory for
+the next run. An evaluation report is never a deployment approval.
+
 ## Limitations
 
 - No clinical validation, external validation, calibration, subgroup performance evidence, prospective evaluation, or evidence of benefit is established by this repository's synthetic metrics.
