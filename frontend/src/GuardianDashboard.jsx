@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, friendlyError } from "./api";
 import { useAuth } from "./AuthContext";
 import { AppShell, Alert, Loading, PageHeading } from "./components";
@@ -14,6 +14,11 @@ const defaults = {
 export function GuardianDashboard() {
   const { clearSessionAfterDataDeletion } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const deletionHeading = useRef(null);
+  const deleteTrigger = useRef(null);
+  const cancelDeletion = useRef(null);
+  const confirmDeletion = useRef(null);
   const [settings, setSettings] = useState(defaults);
   const [report, setReport] = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -37,6 +42,31 @@ export function GuardianDashboard() {
   const [deletingData, setDeletingData] = useState(false);
   const [deletionError, setDeletionError] = useState("");
 
+  useEffect(() => {
+    if (!loading && location.hash === "#data-deletion") {
+      deletionHeading.current?.focus();
+      deletionHeading.current?.scrollIntoView?.({ block: "center" });
+    }
+  }, [loading, location.hash]);
+  useEffect(() => {
+    if (!confirmDataDeletion) return;
+    cancelDeletion.current?.focus();
+    return () => deleteTrigger.current?.focus();
+  }, [confirmDataDeletion]);
+  function handleDeletionKeys(event) {
+    if (event.key === "Escape" && !deletingData) {
+      event.preventDefault();
+      setConfirmDataDeletion(false);
+    } else if (event.key === "Tab") {
+      const buttons = [cancelDeletion.current, confirmDeletion.current].filter((button) => button && !button.disabled);
+      if (!buttons.length) { event.preventDefault(); return; }
+      if (event.shiftKey && document.activeElement === buttons[0]) {
+        event.preventDefault(); buttons[buttons.length - 1].focus();
+      } else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) {
+        event.preventDefault(); buttons[0].focus();
+      }
+    }
+  }
   async function load() {
     try {
       const [consentResponse, privacyResponse, deletionResponse] = await Promise.all([
@@ -214,21 +244,21 @@ export function GuardianDashboard() {
       <p className="mt-4 text-xs text-slate-500">Withdrawal prevents future use under the selected purpose. Stored records remain until you request their deletion. Counselors do not receive journal entries or personal goal settings.</p>
       <Link to="/consent" className="button-secondary mt-4 inline-block">Manage privacy choices</Link>
       <div className="mt-6 border-t border-slate-200 pt-5">
-        <h3 className="font-semibold text-rose-800">Delete my stored data</h3>
+        <h3 id="data-deletion" ref={deletionHeading} tabIndex={-1} className="font-semibold text-rose-800">Delete my stored data</h3>
         <p className="mt-2 text-sm text-slate-600">This removes your saved check-ins and predictions, journal and lifestyle records, goals, planner items, focus history, usage summaries, consent records, and active counselor assignments. Your login account and basic identity remain so the deletion request can be audited; you can sign in again, but consent will be off.</p>
         <p className="mt-2 text-xs text-slate-500">The deletion audit record and revoked assignment history may be retained for security and accountability. The server must confirm deletion before this browser clears its session and local focus data.</p>
         {deletionError && !confirmDataDeletion && <p className="mt-3 text-sm text-rose-700" role="alert">{deletionError}</p>}
-        <button className="button-secondary mt-4 border-rose-300 text-rose-800" type="button" onClick={() => { setDeletionError(""); setConfirmDataDeletion(true); }}>Delete my data</button>
+        <button ref={deleteTrigger} className="button-secondary mt-4 border-rose-300 text-rose-800" type="button" onClick={() => { setDeletionError(""); setConfirmDataDeletion(true); }}>Delete my data</button>
       </div>
     </section>
     {confirmDataDeletion && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-      <section className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" role="alertdialog" aria-modal="true" aria-labelledby="delete-confirm-title" aria-describedby="delete-confirm-description">
+      <section className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" role="alertdialog" aria-modal="true" aria-labelledby="delete-confirm-title" aria-describedby="delete-confirm-description" onKeyDown={handleDeletionKeys}>
         <h2 id="delete-confirm-title" className="text-xl font-bold text-rose-800">Confirm data deletion</h2>
         <p id="delete-confirm-description" className="mt-3 text-sm leading-6 text-slate-700">Your saved wellbeing and planning records will be permanently deleted. Your account itself will remain. This cannot be undone.</p>
         {deletionError && <p className="mt-3 text-sm text-rose-700" role="alert">{deletionError}</p>}
         <div className="mt-6 flex flex-wrap justify-end gap-3">
-          <button className="button-secondary" type="button" disabled={deletingData} onClick={() => setConfirmDataDeletion(false)}>Cancel</button>
-          <button className="button-primary bg-rose-700 hover:bg-rose-800" type="button" disabled={deletingData} onClick={deleteMyData}>{deletingData ? "Requesting deletion…" : "Permanently delete data"}</button>
+          <button ref={cancelDeletion} className="button-secondary" type="button" disabled={deletingData} onClick={() => setConfirmDataDeletion(false)}>Cancel</button>
+          <button ref={confirmDeletion} className="button-primary bg-rose-700 hover:bg-rose-800" type="button" disabled={deletingData} onClick={deleteMyData}>{deletingData ? "Requesting deletion…" : "Permanently delete data"}</button>
         </div>
       </section>
     </div>}

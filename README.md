@@ -77,10 +77,19 @@ between tasks. It never labels this deterministic output as AI-generated.
 Completed focus time is separate from planned time, and missing data is shown
 instead of inferred.
 
-Android Usage Access integration is not included yet because this repository
-does not contain a Flutter/Android client. The web app never fabricates
-screen-time values. See [docs/DIGITAL_WELLBEING.md](docs/DIGITAL_WELLBEING.md)
-for the native integration boundary and verification requirements.
+The web app cannot read Android Usage Access data directly and never fabricates
+screen-time values. The Android companion supports optional native usage
+tracking and Guardian permissions. PHQ-9/GAD-7 questionnaires, mood journaling,
+and lifestyle check-ins are available on the web. Android identifies these
+as web-only in its feature descriptions. See
+[docs/DIGITAL_WELLBEING.md](docs/DIGITAL_WELLBEING.md) and
+[android/README.md](android/README.md) for verification requirements.
+
+The web privacy choices page links to data deletion in the Focus mode privacy
+dashboard. Android offers deletion in Profile under Privacy & Consent. Both
+require confirmation; deletion retains the login account and may retain
+security audit records. Assessment-only consent allows a questionnaire to be
+saved without lifestyle submission or a new prediction.
 
 The authenticated `/api/me/intelligence` endpoint combines available
 consented assessment, lifestyle, aggregate usage, focus, and distraction

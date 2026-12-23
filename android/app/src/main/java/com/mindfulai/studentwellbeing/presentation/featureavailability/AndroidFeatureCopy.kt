@@ -11,7 +11,7 @@ object AndroidFeatureCopy {
         "Set voluntary screen limits and reminders. Guardian features require the Android permissions you choose to grant, and can be turned off at any time."
 
     const val ONBOARDING_COMPANION =
-        "Use the AI Companion for supportive, non-clinical conversations. Cloud messages require an online connection and your optional wellbeing consent. It is not emergency support."
+        "Use the AI Companion for supportive, non-clinical conversations. Cloud messages require an online connection and your separate Cloud AI Companion consent. It is not emergency support."
 
     const val INSIGHTS_DESCRIPTION =
         "See foreground app and category usage from this device. PHQ-9, GAD-7, mood journal, and lifestyle tools are available on the web dashboard."

@@ -15,6 +15,7 @@ class AndroidFeatureAvailabilityTest {
         assertTrue(copy.contains("not in this android app"))
         assertTrue(copy.contains("not diagnoses"))
         assertTrue(copy.contains("ml predictions"))
+        assertTrue(AndroidFeatureCopy.ONBOARDING_COMPANION.contains("separate Cloud AI Companion consent"))
     }
 
     @Test

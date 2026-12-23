@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { AuthProvider, useAuth } from "./AuthContext";
 
 vi.mock("./api", () => ({
@@ -45,6 +46,33 @@ describe("self-service data deletion", () => {
     expect(screen.getByRole("alertdialog", { name: "Confirm data deletion" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps keyboard focus in the confirmation and restores it on Escape", async () => {
+    const user = userEvent.setup();
+    renderDashboard();
+    const trigger = await screen.findByRole("button", { name: "Delete my data" });
+    await user.click(trigger);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const confirm = screen.getByRole("button", { name: "Permanently delete data" });
+    expect(cancel).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(confirm).toHaveFocus();
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(api.delete).not.toHaveBeenCalled();
+  });
+
+  it("reports an expired session without claiming deletion", async () => {
+    api.delete.mockRejectedValue({ response: { status: 401 } });
+    renderDashboard();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete my data" }));
+    await userEvent.click(screen.getByRole("button", { name: "Permanently delete data" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("session has expired");
+    expect(screen.getByText("Session: student@example.com")).toBeInTheDocument();
   });
 
   it("clears the session and local focus state only after server confirmation", async () => {

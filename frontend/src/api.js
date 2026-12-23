@@ -78,7 +78,8 @@ api.interceptors.response.use(
       config.headers.Authorization = `Bearer ${session.access_token}`;
       return api(config);
     } catch (refreshError) {
-      if (generation === sessionGeneration) {
+      // A network or server outage does not establish that the session is invalid.
+      if (generation === sessionGeneration && refreshError.response?.status === 401) {
         clearStoredProfile();
         if (window.location.pathname !== "/login" && window.location.pathname !== "/register") {
           window.location.href = "/login";

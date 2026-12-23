@@ -33,6 +33,8 @@ describe("purpose-specific consent settings", () => {
     render(<MemoryRouter initialEntries={["/consent"]}><AuthProvider><Consent /></AuthProvider></MemoryRouter>);
 
     const toggles = await screen.findAllByRole("checkbox");
+    expect(screen.getByRole("link", { name: "Manage stored data or request deletion" }))
+      .toHaveAttribute("href", "/student/focus#data-deletion");
     expect(toggles.map((toggle) => toggle.checked)).toEqual([true, false, true, false]);
     fireEvent.click(toggles[1]);
     fireEvent.click(screen.getByRole("button", { name: "Save choices" }));
