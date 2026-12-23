@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -91,6 +91,10 @@ class OperationalErrorMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         try:
             return await call_next(request)
+        except (OperationalError, DisconnectionError, PoolTimeoutError):
+            route = request.scope.get("route")
+            operational_event("database_unavailable", route=getattr(route, "path", "unmatched"), status=503)
+            return JSONResponse(status_code=503, content={"detail": "Service temporarily unavailable."}, headers={"Retry-After": "5"})
         except Exception:
             # Never log exception text, URLs, headers or submitted values.
             route = request.scope.get("route")
@@ -213,13 +217,14 @@ def pseudonym(user_id: int) -> str:
 
 
 def consent_events_by_purpose(db: Session, user_id: int) -> dict[ConsentPurpose, ConsentEvent]:
-    latest: dict[ConsentPurpose, ConsentEvent] = {}
-    events = db.scalars(
-        select(ConsentEvent).where(ConsentEvent.user_id == user_id).order_by(ConsentEvent.id)
-    ).all()
-    for event in events:
-        latest[ConsentPurpose(event.purpose)] = event
-    return latest
+    # Read only the latest event per purpose, even for long consent histories.
+    latest_ids = (
+        select(func.max(ConsentEvent.id))
+        .where(ConsentEvent.user_id == user_id)
+        .group_by(ConsentEvent.purpose)
+    )
+    events = db.scalars(select(ConsentEvent).where(ConsentEvent.id.in_(latest_ids))).all()
+    return {ConsentPurpose(event.purpose): event for event in events}
 
 
 def has_consent(db: Session, user_id: int, purpose: ConsentPurpose) -> bool:
@@ -331,14 +336,17 @@ def latest_consent_event_ids(purpose: ConsentPurpose):
 
 def require_consent(db: Session, user_id: int, *purposes: ConsentPurpose) -> None:
     lock_consent_owner(db, user_id)
-    if not purposes or any(not has_consent(db, user_id, purpose) for purpose in purposes):
+    latest = consent_events_by_purpose(db, user_id)
+    if not purposes or any(purpose not in latest or not latest[purpose].is_granted for purpose in purposes):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The required purpose-specific consent is not active.")
 
 
-def require_any_consent(db: Session, user_id: int, *purposes: ConsentPurpose) -> None:
+def require_any_consent(db: Session, user_id: int, *purposes: ConsentPurpose) -> dict[ConsentPurpose, ConsentEvent]:
     lock_consent_owner(db, user_id)
-    if not purposes or not any(has_consent(db, user_id, purpose) for purpose in purposes):
+    latest = consent_events_by_purpose(db, user_id)
+    if not purposes or not any(purpose in latest and latest[purpose].is_granted for purpose in purposes):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="At least one relevant purpose-specific consent is required.")
+    return latest
 
 
 def consent_status(db: Session, user_id: int) -> ConsentStatusResponse:
@@ -396,11 +404,13 @@ def require_active_student_consent(db: Session, user_id: int) -> None:
     """Keep counselor access within exact active source purposes for predictions."""
     lock_consent_owner(db, user_id)
     student = db.get(User, user_id)
+    latest = consent_events_by_purpose(db, user_id) if student and student.role == "student" else {}
     if (
         student is None
         or student.role != "student"
-        or not has_consent(db, user_id, ConsentPurpose.WELLBEING_ASSESSMENTS)
-        or not has_consent(db, user_id, ConsentPurpose.JOURNAL_LIFESTYLE)
+        or any(purpose not in latest or not latest[purpose].is_granted for purpose in (
+            ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE
+        ))
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
 
@@ -1032,16 +1042,17 @@ def run_prediction(
 
 @app.get("/api/me/summary")
 def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
-    has_assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
-    has_lifestyle = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    latest = require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    has_assessments = bool(latest.get(ConsentPurpose.WELLBEING_ASSESSMENTS) and latest[ConsentPurpose.WELLBEING_ASSESSMENTS].is_granted)
+    has_lifestyle = bool(latest.get(ConsentPurpose.JOURNAL_LIFESTYLE) and latest[ConsentPurpose.JOURNAL_LIFESTYLE].is_granted)
     prediction_query = select(RiskPrediction).where(RiskPrediction.user_id == user.id) if has_assessments and has_lifestyle else select(RiskPrediction).where(False)
     survey_query = select(SurveyResponse).where(SurveyResponse.user_id == user.id) if has_assessments else select(SurveyResponse).where(False)
     lifestyle_query = select(LifestyleLog).where(LifestyleLog.user_id == user.id) if has_lifestyle else select(LifestyleLog).where(False)
     model_status = model_safety_status(Path(settings.model_dir))
     predictions = [
         prediction
-        for prediction in db.scalars(prediction_query.order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())).all()
+        for prediction in (db.scalars(prediction_query.order_by(RiskPrediction.created_at.desc(), RiskPrediction.id.desc())).all()
+                           if model_status.get("individualized_predictions_allowed") and has_assessments and has_lifestyle else [])
         if prediction_is_currently_authorized(db, prediction, model_status)
     ][:2]
     surveys = list(db.scalars(survey_query.order_by(SurveyResponse.submitted_at.desc(), SurveyResponse.id.desc()).limit(2)).all())
@@ -1090,9 +1101,9 @@ def my_summary(user: StudentUser, db: Session = Depends(get_db)) -> dict:
 
 @app.get("/api/me/history", response_model=None)
 def my_history(user: StudentUser, db: Session = Depends(get_db)) -> dict:
-    require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
-    assessments = has_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS)
-    lifestyle_allowed = has_consent(db, user.id, ConsentPurpose.JOURNAL_LIFESTYLE)
+    latest = require_any_consent(db, user.id, ConsentPurpose.WELLBEING_ASSESSMENTS, ConsentPurpose.JOURNAL_LIFESTYLE)
+    assessments = bool(latest.get(ConsentPurpose.WELLBEING_ASSESSMENTS) and latest[ConsentPurpose.WELLBEING_ASSESSMENTS].is_granted)
+    lifestyle_allowed = bool(latest.get(ConsentPurpose.JOURNAL_LIFESTYLE) and latest[ConsentPurpose.JOURNAL_LIFESTYLE].is_granted)
     model_status = model_safety_status(Path(settings.model_dir))
     return {
         "predictions": [prediction for prediction in db.scalars(select(RiskPrediction).where(RiskPrediction.user_id == user.id).order_by(RiskPrediction.created_at.desc())).all() if prediction_is_currently_authorized(db, prediction, model_status)] if assessments and lifestyle_allowed else [],

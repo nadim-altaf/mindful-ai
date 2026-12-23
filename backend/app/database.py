@@ -9,7 +9,12 @@ from .config import get_settings
 
 settings = get_settings()
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {"connect_timeout": 3}
-engine = create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True)
+pool_options = {} if settings.database_url.startswith("sqlite") else {
+    "pool_size": settings.database_pool_size,
+    "max_overflow": settings.database_max_overflow,
+    "pool_timeout": settings.database_pool_timeout_seconds,
+}
+engine = create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True, **pool_options)
 
 
 def configure_sqlite_foreign_keys(sqlalchemy_engine) -> None:
