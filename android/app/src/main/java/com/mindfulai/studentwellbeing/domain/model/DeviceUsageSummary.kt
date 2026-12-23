@@ -7,5 +7,6 @@ data class DeviceUsageSummary(
     val socialMinutes: Int,
     val appBreakdown: Map<String, Int>,
     val isSynced: Boolean = false,
-    val source: String = "android_usage_stats"
+    val source: String = "android_usage_stats",
+    val idempotencyKey: String? = java.util.UUID.randomUUID().toString()
 )

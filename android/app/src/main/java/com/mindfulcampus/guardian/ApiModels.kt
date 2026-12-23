@@ -1,6 +1,7 @@
 package com.mindfulcampus.guardian
 
 import kotlinx.serialization.Serializable
+import java.time.Instant
 
 @Serializable
 data class LoginRequest(
@@ -30,6 +31,14 @@ data class DeviceUsagePayload(
     val social_minutes: Int,
     val app_breakdown: Map<String, Int>,
     val source: String = "android_usage_stats"
+)
+
+/** Legacy foreground-only adapter; the scheduled worker uses the main Retrofit DTO and secure session. */
+internal fun UsageSnapshot.toPayload(): DeviceUsagePayload = DeviceUsagePayload(
+    captured_at = Instant.now().toString(),
+    total_minutes = totalMinutes.coerceAtMost(1440).toInt(),
+    social_minutes = socialMinutes.coerceAtMost(totalMinutes).coerceAtMost(1440).toInt(),
+    app_breakdown = apps.take(100).associate { it.packageName to it.minutes.coerceAtMost(1440).toInt() }
 )
 
 @Serializable

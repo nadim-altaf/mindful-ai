@@ -275,6 +275,9 @@ class DistractionLog(Base):
 
 class DeviceUsageSummary(Base):
     __tablename__ = "device_usage_summaries"
+    __table_args__ = (
+        Index("uq_device_usage_user_idempotency_key", "user_id", "idempotency_key", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -283,3 +286,5 @@ class DeviceUsageSummary(Base):
     social_minutes: Mapped[int] = mapped_column(Integer)
     app_breakdown: Mapped[dict] = mapped_column(JSON, default=dict)
     source: Mapped[str] = mapped_column(String(30), default="android_usage_stats")
+    # Nullable for compatibility with older clients. New clients must send a UUID.
+    idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)

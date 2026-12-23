@@ -9,5 +9,6 @@ data class DeviceUsageSummaryRequestDto(
     @SerialName("total_minutes") val totalMinutes: Int,
     @SerialName("social_minutes") val socialMinutes: Int,
     @SerialName("app_breakdown") val appBreakdown: Map<String, Int> = emptyMap(),
-    val source: String = "android_usage_stats"
+    val source: String = "android_usage_stats",
+    @SerialName("idempotency_key") val idempotencyKey: String
 )

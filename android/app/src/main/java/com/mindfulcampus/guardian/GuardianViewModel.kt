@@ -9,12 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.mindfulai.studentwellbeing.core.consent.ConsentAwareCloudAccess
 import com.mindfulai.studentwellbeing.core.datastore.AppPreferences
 import com.mindfulai.studentwellbeing.domain.model.ConsentPurpose
-import androidx.work.Constraints
-import androidx.work.BackoffPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.WorkRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +18,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import retrofit2.HttpException
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 data class GuardianUiState(
     val usage: UsageSnapshot? = null,
@@ -83,8 +77,6 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         _state.value = _state.value.copy(mode = mode)
         if (mode == GuardianMode.OFF) {
             WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
-        } else if (_state.value.consentActive == true && hasUsageAccess()) {
-            viewModelScope.launch(Dispatchers.IO) { scheduleSync(consentGranted = true) }
         }
     }
 
@@ -125,9 +117,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 tokenStore.save(response)
                 val deviceUsageGranted = api.consent().purposes[ConsentPurpose.DEVICE_USAGE.wireValue]?.granted == true
                 val locallyConsented = cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
-                if (deviceUsageGranted && locallyConsented && hasUsageAccess() && GuardianPreferences.mode(context) != GuardianMode.OFF) {
-                    scheduleSync(consentGranted = true)
-                } else {
+                if (!deviceUsageGranted || !locallyConsented || !hasUsageAccess() || GuardianPreferences.mode(context) == GuardianMode.OFF) {
                     WorkManager.getInstance(context).cancelUniqueWork(ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME)
                     if (!deviceUsageGranted) cloudAccess.revokeLocalConsent(ConsentPurpose.DEVICE_USAGE)
                 }
@@ -269,29 +259,6 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             refreshAccessToken()
             api.consent()
         }
-    }
-
-    private suspend fun scheduleSync(consentGranted: Boolean) {
-        if (!GuardianPreferences.mayScheduleSync(
-                deletionPending = GuardianPreferences.isDataDeletionPending(context),
-                deviceUsageConsent = consentGranted && cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE),
-                hasUsageAccess = hasUsageAccess(),
-                hasSession = tokenStore.get() != null,
-                guardianEnabled = GuardianPreferences.mode(context) != GuardianMode.OFF
-            )) return
-        val request = PeriodicWorkRequestBuilder<GuardianSyncWorker>(GuardianPreferences.PERIODIC_SYNC_INTERVAL_HOURS, TimeUnit.HOURS)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
-            .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            ConsentAwareCloudAccess.GUARDIAN_SYNC_WORK_NAME,
-            GuardianPreferences.PERIODIC_SYNC_EXISTING_POLICY,
-            request
-        )
     }
 
 }

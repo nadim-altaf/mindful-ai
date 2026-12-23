@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -65,15 +66,26 @@ class UsageRepositoryImpl @Inject constructor(
             if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) {
                 return@withContext Resource.Error("Cloud sync requires active privacy consent.")
             }
+            if (!GuardianPreferences.hasUsageAccess(context)) {
+                return@withContext Resource.Error("Usage sync requires Usage Access in Android Settings.")
+            }
             try {
                 val pending = dao.getUnsyncedUsage()
                 var syncedCount = 0
                 val activeGeneration = cloudAccess.deviceUsageConsentGeneration()
                 for (record in pending) {
+                    if (GuardianPreferences.isDataDeletionPending(context) ||
+                        !GuardianPreferences.hasUsageAccess(context) ||
+                        !cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)
+                    ) throw ConsentRequiredException()
                     // Old or locally collected-only records remain available locally,
                     // but cannot ride a later consent grant into the cloud.
                     if (record.cloudConsentGeneration == null || record.cloudConsentGeneration != activeGeneration) continue
-                    val domain = record.toDomain()
+                    if (record.idempotencyKey.isNullOrBlank()) {
+                        dao.assignIdempotencyKeyIfMissing(record.id, UUID.randomUUID().toString())
+                    }
+                    val domain = dao.getUsageById(record.id)?.toDomain()
+                        ?: continue
                     cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
                         if (cloudAccess.deviceUsageConsentGeneration() != activeGeneration) throw ConsentRequiredException()
                         api.uploadUsage(domain.toDto())
@@ -96,21 +108,42 @@ class UsageRepositoryImpl @Inject constructor(
             if (GuardianPreferences.isDataDeletionPending(context)) {
                 return@withContext Resource.Error("Usage sync is disabled while confirmed deletion cleanup is incomplete.")
             }
+            if (!GuardianPreferences.hasUsageAccess(context)) {
+                return@withContext Resource.Error("Usage sync requires Usage Access in Android Settings.")
+            }
             try {
+                if (!cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) throw ConsentRequiredException()
+                val idempotencyKey = usage.idempotencyKey ?: UUID.randomUUID().toString()
                 val generation = cloudAccess.deviceUsageConsentGeneration()
-                if (usage.id > 0) {
-                    val stored = dao.getUsageById(usage.id)
-                    if (stored?.cloudConsentGeneration == null || stored.cloudConsentGeneration != generation) throw ConsentRequiredException()
+                if (usage.id <= 0) {
+                    when (val pendingSync = syncPendingUsage()) {
+                        is Resource.Error -> return@withContext pendingSync
+                        is Resource.Success, Resource.Loading -> Unit
+                    }
+                    val previous = dao.getUsageByIdempotencyKey(idempotencyKey)
+                    if (previous?.isSynced == true) {
+                        return@withContext Resource.Success(mapOf("id" to previous.id.toInt()))
+                    }
                 }
+                val stored = if (usage.id > 0) {
+                    dao.getUsageById(usage.id)
+                } else {
+                    dao.getUsageByIdempotencyKey(idempotencyKey) ?: run {
+                        val id = dao.insertUsage(
+                            usage.copy(idempotencyKey = idempotencyKey).toEntity(isSynced = false)
+                                .copy(cloudConsentGeneration = generation)
+                        )
+                        dao.getUsageById(id)
+                    }
+                }
+                if (stored?.cloudConsentGeneration == null || stored.cloudConsentGeneration != generation) throw ConsentRequiredException()
+                if (stored.idempotencyKey.isNullOrBlank()) dao.assignIdempotencyKeyIfMissing(stored.id, UUID.randomUUID().toString())
+                val ready = dao.getUsageById(stored.id) ?: throw IllegalStateException("Usage record disappeared before upload.")
                 val result = cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
                     if (cloudAccess.deviceUsageConsentGeneration() != generation) throw ConsentRequiredException()
-                    api.uploadUsage(usage.toDto())
+                    api.uploadUsage(ready.toDomain().toDto())
                 }
-                if (usage.id > 0) {
-                    dao.markAsSynced(usage.id)
-                } else {
-                    dao.insertUsage(usage.toEntity(isSynced = true))
-                }
+                dao.markAsSynced(ready.id)
                 Resource.Success(result)
             } catch (e: CancellationException) {
                 throw e

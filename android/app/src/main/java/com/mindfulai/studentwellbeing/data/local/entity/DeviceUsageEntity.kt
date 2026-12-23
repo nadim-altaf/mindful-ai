@@ -13,5 +13,6 @@ data class DeviceUsageEntity(
     val appBreakdown: Map<String, Int>,
     val isSynced: Boolean = false,
     val source: String = "android_usage_stats",
-    val cloudConsentGeneration: Long? = null
+    val cloudConsentGeneration: Long? = null,
+    val idempotencyKey: String? = java.util.UUID.randomUUID().toString()
 )

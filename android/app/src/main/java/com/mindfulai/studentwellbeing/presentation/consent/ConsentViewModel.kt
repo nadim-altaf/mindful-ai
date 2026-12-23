@@ -11,6 +11,7 @@ import com.mindfulai.studentwellbeing.domain.model.ConsentStatuses
 import com.mindfulai.studentwellbeing.domain.model.PurposeConsentStatus
 import com.mindfulai.studentwellbeing.domain.usecase.CheckConsentUseCase
 import com.mindfulai.studentwellbeing.domain.usecase.GiveConsentUseCase
+import com.mindfulcampus.guardian.GuardianSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +31,8 @@ data class ConsentUiState(
 class ConsentViewModel @Inject constructor(
     private val checkConsentUseCase: CheckConsentUseCase,
     private val giveConsentUseCase: GiveConsentUseCase,
-    private val cloudAccess: ConsentAwareCloudAccess
+    private val cloudAccess: ConsentAwareCloudAccess,
+    private val syncScheduler: GuardianSyncScheduler
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConsentUiState())
@@ -74,6 +76,7 @@ class ConsentViewModel @Inject constructor(
                         choices[purpose] == true && confirmed[purpose]?.granted == true
                     }
                     cloudAccess.updateLocalChoices(safeChoices)
+                    syncScheduler.reconcile()
                     val allConfirmed = ConsentPurpose.values().all { purpose ->
                         confirmed[purpose]?.granted == (choices[purpose] == true)
                     }

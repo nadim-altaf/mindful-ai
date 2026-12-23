@@ -46,6 +46,8 @@ def reconcile_legacy_sqlite_schema(connection) -> None:
         or (difference[0] == "add_column" and difference[2] == "model_registry" and difference[3].name == "provenance_sha256")
         or (difference[0] == "add_column" and difference[2] == "refresh_tokens" and difference[3].name == "family_id")
         or (difference[0] == "add_index" and difference[1].table.name == "refresh_tokens" and difference[1].name == "ix_refresh_tokens_family_id")
+        or (difference[0] == "add_column" and difference[2] == "device_usage_summaries" and difference[3].name == "idempotency_key")
+        or (difference[0] == "add_index" and difference[1].table.name == "device_usage_summaries" and difference[1].name == "uq_device_usage_user_idempotency_key")
         for difference in differences
     )
     added_legacy_consent_table = any(
