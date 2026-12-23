@@ -121,6 +121,35 @@ class UsageRepositoryConsentTest {
     }
 
     @Test
+    fun guardianGateIsRecheckedBeforeEachPendingUpload() = runTest(dispatcher) {
+        val api = mockk<MindfulAiApi>()
+        val dao = mockk<DeviceUsageDao>(relaxed = true)
+        val cloud = mockk<ConsentAwareCloudAccess>()
+        val records = (1L..2L).map {
+            DeviceUsageEntity(id = it, capturedAt = "2026-12-18T00:00:00Z",
+                totalMinutes = 10, socialMinutes = 2, appBreakdown = emptyMap(), cloudConsentGeneration = 4L)
+        }
+        coEvery { cloud.hasLocalConsent(ConsentPurpose.DEVICE_USAGE) } returns true
+        coEvery { cloud.deviceUsageConsentGeneration() } returns 4L
+        coEvery { dao.getUnsyncedUsage() } returns records
+        coEvery { dao.getUsageById(any()) } answers {
+            val id = args[0] as Long
+            records.first { it.id == id }
+        }
+        coEvery { cloud.withConsent(ConsentPurpose.DEVICE_USAGE, any<suspend () -> Map<String, Int>>()) } coAnswers {
+            (args[1] as suspend () -> Map<String, Int>).invoke()
+        }
+        coEvery { api.uploadUsage(any()) } returns mapOf("id" to 1)
+        var checks = 0
+        val repository = UsageRepositoryImpl(context, api, dao, cloud, dispatchers)
+        val result = repository.syncPendingUsage { ++checks == 1 }
+        assertTrue(result is Resource.Error)
+        coVerify(exactly = 1) { api.uploadUsage(any()) }
+        coVerify(exactly = 1) { dao.markAsSynced(1) }
+        coVerify(exactly = 0) { dao.markAsSynced(2) }
+    }
+
+    @Test
     fun deletionPendingBlocksLocalCollectionAndCloudUploadBeforeRepositoryAccess() = runTest(dispatcher) {
         every { GuardianPreferences.isDataDeletionPending(context) } returns true
         val api = mockk<MindfulAiApi>(relaxed = true)

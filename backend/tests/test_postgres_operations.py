@@ -1,9 +1,11 @@
 """Opt-in deployment checks. Only create and remove databases owned by this test."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
+from threading import Barrier
 from uuid import uuid4
 
 import psycopg
@@ -146,5 +148,71 @@ def test_postgres_upgrades_legacy_alembic_version_column(disposable_databases):
         migrate(url)
         with engine.connect() as connection:
             assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0013_device_usage_idempotency"
+    finally:
+        engine.dispose()
+
+
+def test_postgres_usage_idempotency_and_migration_preserve_records(disposable_databases):
+    url = disposable_databases()
+    migrate(url, "0012_model_provenance_lineage")
+    engine = create_engine(url, pool_size=5)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO users (email, password_hash, full_name, role, is_active, failed_login_attempts) "
+                "VALUES ('legacy-usage@example.invalid', 'test-hash', 'Synthetic', 'student', true, 0)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO device_usage_summaries (user_id, captured_at, total_minutes, social_minutes, app_breakdown, source) "
+                "SELECT id, '2026-11-01 10:00:00+00', 10, 2, '{}', 'android_usage_stats' FROM users"
+            )
+        migrate(url)
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT total_minutes, idempotency_key FROM device_usage_summaries").one() == (10, None)
+
+        def isolated_db():
+            with Session(engine, expire_on_commit=False) as session:
+                yield session
+
+        app.dependency_overrides[get_db] = isolated_db
+        try:
+            with TestClient(app) as client:
+                headers = []
+                for email in ("usage-a@example.com", "usage-b@example.com"):
+                    response = client.post("/api/auth/register", json={
+                        "email": email, "password": "synthetic-password-123", "full_name": "Synthetic",
+                    })
+                    assert response.status_code == 201
+                    header = {"Authorization": "Bearer " + response.json()["access_token"]}
+                    assert client.put("/api/consent", headers=header, json={"purposes": {"device_usage": True}}).status_code == 200
+                    headers.append(header)
+                payload = {
+                    "captured_at": "2026-11-01T10:00:00Z", "total_minutes": 10, "social_minutes": 2,
+                    "app_breakdown": {}, "idempotency_key": str(uuid4()),
+                }
+                barrier = Barrier(2)
+                def submit():
+                    barrier.wait(timeout=10)
+                    return client.post("/api/me/device-usage", headers=headers[0], json=payload)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(lambda _: submit(), range(2)))
+                assert [r.status_code for r in results] == [201, 201]
+                assert results[0].json() == results[1].json()
+                assert client.post("/api/me/device-usage", headers=headers[0], json={**payload, "total_minutes": 11}).status_code == 409
+                other = client.post("/api/me/device-usage", headers=headers[1], json=payload)
+                assert other.status_code == 201 and other.json() != results[0].json()
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+        env = os.environ.copy()
+        env.update(DATABASE_URL=url.render_as_string(hide_password=False), ENVIRONMENT="test")
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "backend" / "alembic.ini"),
+             "downgrade", "0012_model_provenance_lineage"],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, "PostgreSQL downgrade failed"
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT count(*) FROM device_usage_summaries").scalar_one() == 3
+            assert connection.exec_driver_sql("SELECT count(*) FROM device_usage_summaries WHERE total_minutes = 10").scalar_one() == 3
     finally:
         engine.dispose()
