@@ -59,6 +59,15 @@ the generator's rule-derived labels. It cannot establish clinical validity,
 real-world accuracy, fairness or benefit for students. These reports do not
 change the restrictions on synthetic or unverified models.
 
+The existing trainer uses row-based splits and cannot verify participant or
+temporal independence. For separate synthetic evaluation experiments,
+`ml.split_validation.synthetic_evaluation_fixture` supplies fictional participant
+IDs and UTC observation times. The opt-in `participant_split` returns
+participant-disjoint indices; `temporal_split` holds out later timestamps and
+keeps equal times together. Temporal splitting alone does not ensure participant
+separation. These helpers do not change the trainer or establish independence
+for the legacy dataset. Use only synthetic fixtures for these checks.
+
 If report generation fails, earlier artifacts, metrics or manifests may already
 exist. Treat that output directory as incomplete and use a fresh directory for
 the next run. An evaluation report is never a deployment approval.
