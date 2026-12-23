@@ -31,6 +31,7 @@ from .generate_synthetic_data import FEATURE_COLUMNS, TARGET_COLUMNS, generate_d
 from .evaluation import (
     build_evaluation_report, describe_pipeline, record_training_run, write_evaluation_report,
 )
+from .evaluation_metrics import synthetic_diagnostics
 from .provenance import write_provenance
 
 CATEGORICAL_FEATURES = ["gpa_trend", "department_group"]
@@ -96,6 +97,7 @@ def train_models(
     artifact_dir.mkdir(parents=True, exist_ok=True)
     x = data[FEATURE_COLUMNS]
     report: dict[str, Any] = {}
+    diagnostics = {} if (source_type, label_source) == ("synthetic_generated", "rule_derived") else None
     configuration = {
         "seed": seed,
         "holdout": {"test_fraction": 0.2, "stratify": "per_target", "random_state": seed},
@@ -168,6 +170,14 @@ def train_models(
         plt.close(figure)
         figure, axis = plt.subplots(figsize=(5, 4))
         probabilities = best_pipeline.predict_proba(x_test[target])
+        if diagnostics is not None:
+            classes = list(best_pipeline.classes_)
+            if best_name == "xgboost":
+                reverse_labels = {value: key for key, value in label_map.items()}
+                classes = [reverse_labels[int(value)] for value in classes]
+            diagnostics[target] = synthetic_diagnostics(
+                y_test[target], probabilities, classes, data.loc[x_test[target].index]
+            )
         for class_index, class_name in enumerate(["Low", "Moderate", "High"]):
             actual = (y_test[target] == class_name).astype(int)
             from sklearn.metrics import RocCurveDisplay
@@ -223,9 +233,9 @@ def train_models(
         label_source=label_source,
     )
     run = record_training_run(data=data, seed=seed, configuration=configuration, provenance=provenance,
-                              metrics=report, artifact_dir=artifact_dir)
+                              metrics=report, artifact_dir=artifact_dir, diagnostics=diagnostics)
     evaluation = build_evaluation_report(data, seed=seed, configuration=configuration, provenance=provenance,
-                                         metrics=report, run=run, artifact_dir=artifact_dir)
+                                         metrics=report, run=run, artifact_dir=artifact_dir, diagnostics=diagnostics)
     write_evaluation_report(artifact_dir / "evaluation.json", evaluation)
     return report
 

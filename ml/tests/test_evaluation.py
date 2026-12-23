@@ -34,10 +34,11 @@ def trained(tmp_path_factory):
 def report_inputs(trained):
     path, data, metrics, report, manifest = trained
     configuration = report["training_configuration"]
+    diagnostics = report.get("synthetic_diagnostics")
     run = record_training_run(data=data, seed=19, configuration=configuration, provenance=manifest,
-                              metrics=metrics, artifact_dir=path)
+                              metrics=metrics, artifact_dir=path, diagnostics=diagnostics)
     return dict(data=data, seed=19, configuration=configuration, provenance=manifest,
-                metrics=metrics, run=run, artifact_dir=path)
+                metrics=metrics, run=run, artifact_dir=path, diagnostics=diagnostics)
 
 
 def test_report_schema_and_provenance(trained):
@@ -133,6 +134,7 @@ def test_unverified_sources_never_authorize_and_free_text_is_not_reported(traine
     args = report_inputs(trained)
     args["provenance"] = unverified
     args["metrics"] = extra
+    args["diagnostics"] = None
     args["run"] = record_training_run(data=data, seed=19, configuration=args["configuration"],
                                      provenance=unverified, metrics=extra, artifact_dir=args["artifact_dir"])
     report = build_evaluation_report(**args)

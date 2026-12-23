@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .generate_synthetic_data import FEATURE_COLUMNS, TARGET_COLUMNS
+from .evaluation_metrics import validate_diagnostics
 from .provenance import SCHEMA_VERSION as PROVENANCE_SCHEMA_VERSION, dataset_sha256, sha256_file
 
 SCHEMA_VERSION = 1
@@ -145,6 +146,7 @@ class TrainingRun:
     manifest_digest: str
     metrics_digest: str
     artifact_hashes: tuple[tuple[str, str], ...]
+    diagnostics_digest: str
 
 
 def _metrics(metrics: Any) -> dict:
@@ -215,18 +217,24 @@ def _manifest(provenance: Any, data: Any, artifact_dir: Path) -> tuple[dict, dic
 
 
 def record_training_run(*, data: Any, seed: int, configuration: dict, provenance: dict,
-                        metrics: dict, artifact_dir: Path) -> TrainingRun:
+                        metrics: dict, artifact_dir: Path, diagnostics: dict | None = None) -> TrainingRun:
     """Create the receipt at the end of the training process."""
     _validate_configuration(configuration, seed)
     training, hashes = _manifest(provenance, data, artifact_dir)
+    if diagnostics is not None:
+        if (training["source_type"], training["label_source"]) != ("synthetic_generated", "rule_derived"):
+            raise EvaluationValidationError("Diagnostics require a synthetic declaration")
+        validate_diagnostics(diagnostics)
     if type(seed) is not int or configuration.get("seed") != seed:
         raise EvaluationValidationError("Training seed mismatch")
     return TrainingRun(seed, training["sha256"], _canonical(configuration), _digest(configuration),
-                       _digest(provenance), _digest(_metrics(metrics)), tuple(sorted(hashes.items())))
+                       _digest(provenance), _digest(_metrics(metrics)), tuple(sorted(hashes.items())),
+                       _digest(diagnostics))
 
 
 def build_evaluation_report(data: Any, *, seed: int, configuration: dict, provenance: dict,
-                            metrics: dict, run: TrainingRun, artifact_dir: Path) -> dict:
+                            metrics: dict, run: TrainingRun, artifact_dir: Path,
+                            diagnostics: dict | None = None) -> dict:
     """Validate inputs against the trainer's receipt before producing a report."""
     if not isinstance(run, TrainingRun) or not isinstance(configuration, dict):
         raise EvaluationValidationError("Training receipt required")
@@ -236,7 +244,8 @@ def build_evaluation_report(data: Any, *, seed: int, configuration: dict, proven
     if (type(seed) is not int or seed != run.seed or configuration.get("seed") != seed
             or training["sha256"] != run.dataset_digest or _canonical(configuration) != run.configuration_json
             or _digest(configuration) != run.configuration_digest or _digest(provenance) != run.manifest_digest
-            or _digest(clean_metrics) != run.metrics_digest or tuple(sorted(hashes.items())) != run.artifact_hashes):
+            or _digest(clean_metrics) != run.metrics_digest or tuple(sorted(hashes.items())) != run.artifact_hashes
+            or _digest(diagnostics) != run.diagnostics_digest):
         raise EvaluationValidationError("Training receipt mismatch")
     source = training["source_type"]
     label = training["label_source"]
@@ -247,7 +256,7 @@ def build_evaluation_report(data: Any, *, seed: int, configuration: dict, proven
             versions[package] = version(package)
         except PackageNotFoundError:
             versions[package] = None
-    return {
+    report = {
         "evaluation_schema_version": SCHEMA_VERSION,
         "dataset": {"sha256": training["sha256"], "row_count": training["row_count"],
                     "declared_source_type": source if declared else "unverified",
@@ -269,6 +278,12 @@ def build_evaluation_report(data: Any, *, seed: int, configuration: dict, proven
                         "Model probabilities are not clinical certainty.",
                         "Row-level splits do not establish participant or temporal independence."],
     }
+    if diagnostics is not None:
+        if not declared:
+            raise EvaluationValidationError("Diagnostics require a synthetic declaration")
+        validate_diagnostics(diagnostics)
+        report["synthetic_diagnostics"] = diagnostics
+    return report
 
 
 def write_evaluation_report(path: Path, report: dict[str, Any]) -> None:

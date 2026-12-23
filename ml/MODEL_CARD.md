@@ -68,6 +68,22 @@ keeps equal times together. Temporal splitting alone does not ensure participant
 separation. These helpers do not change the trainer or establish independence
 for the legacy dataset. Use only synthetic fixtures for these checks.
 
+Synthetic-declared training runs additionally report held-out aggregate
+diagnostics in `synthetic_diagnostics` in `evaluation.json`. The existing
+row-based split does not establish participant or temporal independence.
+The multiclass Brier score is the mean sum of squared errors against the
+one-hot outcome (range 0–2). Top-label calibration error is the count-weighted
+absolute difference between accuracy and mean maximum probability in ten
+equal-width confidence bins. Both are withheld below 30 observations.
+Mean normalized predictive entropy divides each probability vector's entropy
+by log(number of classes). It describes dispersion, not the probability that
+a prediction is wrong. Subgroup accuracy and Brier scores are reported only
+for predefined synthetic year and department categories with at least 30
+observations. Missing categories and small samples are marked unavailable.
+Thresholds are reporting safeguards and do not establish statistical
+reliability, clinical validity or real-world fairness. These diagnostics do
+not influence model selection or prediction authorization.
+
 If report generation fails, earlier artifacts, metrics or manifests may already
 exist. Treat that output directory as incomplete and use a fresh directory for
 the next run. An evaluation report is never a deployment approval.
