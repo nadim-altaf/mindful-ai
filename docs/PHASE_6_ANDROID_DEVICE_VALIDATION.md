@@ -55,8 +55,8 @@ the login screen only. The local logging regression tests are included in the
 
 ### Install and launch
 
-1. Confirm the target with `adb devices -l`. Proceed only when the intended
-   physical device is listed as `device` and no unintended device is attached.
+1. Confirm the intended physical device in Android Studio's device selector.
+   Disconnect unintended devices before installing. Do not save the device list.
 2. Build from the project root:
 
    ```powershell
@@ -88,6 +88,25 @@ system permissions automatically or treat an emulator as physical-device proof.
 | PD-D — Background and battery | With a synthetic account, permitted device-usage consent, Usage Access, and explicit Guardian mode, send the app to background, lock the screen, test ordinary background execution, then battery saver/restricted background mode and a device restart. | Delays/restrictions are communicated or safely tolerated; no duplicate unique periodic job appears; no upload proceeds after permission/consent/deletion gate closes. OEM-specific behavior is recorded without assuming it. | Not run — no physical device attached. | Physical device / manufacturer required |
 | PD-E — Network recovery | With permitted sync configured, run one sync while online; disable networking; attempt a sync; restore networking. Repeat after withdrawing consent while offline. | A permitted transient failure remains retryable with bounded backoff and no uncontrolled duplicate scheduling. Once consent is withdrawn, reconnection does not send the denied usage data. | Not run — no physical device attached. | Physical device required |
 | PD-F — Account deletion | Use only a disposable synthetic account. Confirm account deletion in-app. Inspect Guardian controls after success; if device cleanup is incomplete, verify the warning and pending gate. | Confirmed deletion clears local session/data; cleanup-pending state blocks monitoring, workers, and uploads; no job restarts. Server failure must keep local data/session. | Not run — no physical device attached. | Physical device plus isolated test backend |
+| PD-G — Logout and account switching | With two disposable synthetic accounts, log out of the first, then sign into the second. Reopen the app and check the consent and Guardian controls. | The first session and its pending uploads cannot be used by the second account. Collection and upload remain disabled until the second account explicitly grants the required consent. | Not run — physical device required. | Physical device plus isolated test backend |
+
+### Evidence record
+
+Copy one blank record per case into the approved evidence location. Mark unrun
+cases as pending and record only non-sensitive observations. Emulator results
+must be labeled as emulator evidence and cannot satisfy physical-device cases.
+Do not include serial numbers, account identifiers, credentials, screenshots of
+personal usage, or raw logs.
+
+| Field | Entry |
+|---|---|
+| Evidence level | Physical device / emulator |
+| Manufacturer and model | |
+| Android version and API level | |
+| App build / commit SHA | |
+| Test case ID | |
+| Result | Pass / fail / pending |
+| Non-sensitive notes | |
 
 ## Test commands
 
