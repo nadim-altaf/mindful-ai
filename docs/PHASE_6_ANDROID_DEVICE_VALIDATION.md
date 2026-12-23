@@ -115,6 +115,9 @@ The Worker checks server consent before reading usage, and local consent,
 Usage Access, session, Guardian mode, and deletion-pending state before
 collection and again before upload. Logout, consent withdrawal, permission/mode
 reconciliation, and confirmed deletion cancel the unique Guardian job.
+The worker also rechecks its eligibility inside the queue's consent gate before
+each upload. Closing a gate stops the remaining batch; already accepted requests
+are reconciled by retrying the same persisted key.
 
 Each pending Room row has a UUID persisted before its first upload. FastAPI
 stores the key per user under a database unique index, replays the original ID

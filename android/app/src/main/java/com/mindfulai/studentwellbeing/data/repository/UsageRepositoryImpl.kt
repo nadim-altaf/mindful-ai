@@ -58,7 +58,7 @@ class UsageRepositoryImpl @Inject constructor(
             }
         }
 
-    override suspend fun syncPendingUsage(): Resource<Int> =
+    override suspend fun syncPendingUsage(guardianGate: (suspend () -> Boolean)?): Resource<Int> =
         withContext(dispatchers.io) {
             if (GuardianPreferences.isDataDeletionPending(context)) {
                 return@withContext Resource.Error("Usage sync is disabled while confirmed deletion cleanup is incomplete.")
@@ -88,6 +88,10 @@ class UsageRepositoryImpl @Inject constructor(
                         ?: continue
                     cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
                         if (cloudAccess.deviceUsageConsentGeneration() != activeGeneration) throw ConsentRequiredException()
+                        if (GuardianPreferences.isDataDeletionPending(context) ||
+                            !GuardianPreferences.hasUsageAccess(context) ||
+                            (guardianGate != null && !guardianGate())
+                        ) throw ConsentRequiredException()
                         api.uploadUsage(domain.toDto())
                     }
                     dao.markAsSynced(record.id)

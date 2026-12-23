@@ -45,7 +45,7 @@ class GuardianSyncWorker @AssistedInject constructor(
 
             // Drain any pending logical records before collecting another snapshot.
             // A timeout after server acceptance therefore retries the same persisted key.
-            when (val pending = usageRepository.syncPendingUsage()) {
+            when (val pending = usageRepository.syncPendingUsage { eligible() }) {
                 is Resource.Error -> return resultFor(pending.cause)
                 is Resource.Success -> if (pending.data > 0) return Result.success()
                 Resource.Loading -> return transientFailure()
@@ -68,7 +68,7 @@ class GuardianSyncWorker @AssistedInject constructor(
                 Resource.Loading -> return transientFailure()
             }
             if (!eligible()) return Result.success()
-            when (val upload = usageRepository.syncPendingUsage()) {
+            when (val upload = usageRepository.syncPendingUsage { eligible() }) {
                 is Resource.Error -> resultFor(upload.cause)
                 is Resource.Success -> Result.success()
                 Resource.Loading -> transientFailure()

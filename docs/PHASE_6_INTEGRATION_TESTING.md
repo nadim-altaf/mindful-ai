@@ -81,6 +81,12 @@ Retrofit serializer is tested through the same helper used to configure it.
 
 ### Device usage upload idempotency
 
+The periodic worker rechecks its session, consent, Usage Access, Guardian mode
+and deletion gate inside the repository before each pending upload. A stopped
+batch leaves unsynced records available for an authorized retry with the same
+key. Disposable PostgreSQL CI covers concurrent replays, changed payloads,
+user isolation and the 0013 upgrade/downgrade with existing records.
+
 New Android usage rows receive a random UUID before persistence. Every upload
 retry of that row reuses its key; Room schema version 3 adds a nullable column
 so older local records remain intact. An older pending row receives a key once,
