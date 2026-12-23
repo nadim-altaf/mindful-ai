@@ -11,7 +11,7 @@
 | ML governance | FastAPI checks registered model state; ML loader verifies signed provenance and artifact snapshots before deserialization. | Synthetic/unknown models cannot generate individualized student predictions. | ML provenance, tamper, safety-gate and backend prediction tests. |
 | Guardian | Android UsageStats/AccessibilityService collects local usage and WorkManager synchronizes permitted records to FastAPI. | Runtime Android permissions, explicit device-usage consent, deletion-pending state and upload-time rechecks. | JVM tests cover pure policy/worker upload gates. OS permission behavior and background scheduling need device validation. |
 
-### Client API contract checks
+### API route and payload contract checks
 
 `backend/tests/test_client_api_contracts.py` discovers declared HTTP calls in the
 web and Android API interfaces and checks that each method and route is registered
@@ -19,17 +19,40 @@ by the FastAPI application. It also pins critical shared route families. This is
 route-level contract check; it does not replace live HTTP, browser, or device E2E
 testing and does not infer request-body compatibility from path declarations.
 
+`backend/tests/test_client_payload_contracts.py` inspects FastAPI's generated
+OpenAPI schema for auth, consent, survey, lifestyle, prediction, usage, deletion,
+and Guardian settings request/response payloads. It also runs an isolated
+TestClient journey covering mobile registration/login/refresh, authenticated
+access, independent assessment/lifestyle consent, survey and lifestyle record
+IDs, the fail-closed prediction response, consented Android aggregate usage,
+withdrawal, logout, and deletion/session invalidation. Its test fixture creates
+an in-memory SQLite database per test.
+
+Frontend Vitest now asserts the concrete assessment, lifestyle, and
+submission-bound prediction request bodies, as well as the registration/login
+request shapes. Android JVM tests call the application's actual kotlinx-
+serialization `Json` configuration to encode registration, consent, refresh,
+logout, and usage payloads, and decode representative backend token and consent
+responses. The main Android network module enables `ignoreUnknownKeys`,
+`isLenient`, `coerceInputValues`, and `encodeDefaults`; Guardian's separate
+Retrofit serializer enables `ignoreUnknownKeys` only. Its default usage `source`
+is omitted from JSON, which is compatible with FastAPI's identical
+`android_usage_stats` default. Mobile token responses include `email`; Android
+token DTOs ignore that extra response field and keep email from the submitted
+login/register request or their existing stored session. Guardian's separate
+Retrofit serializer is tested through the same helper used to configure it.
+
 Run it with:
 
 ```powershell
-python -m pytest backend/tests/test_client_api_contracts.py -q
+python -m pytest backend/tests/test_client_api_contracts.py backend/tests/test_client_payload_contracts.py -q
 ```
 
-The backend/ML regression suite remains in CI, followed by this separately named
-contract integration step. Frontend Vitest and Android JVM tests/build remain
-separate CI jobs. There is no configured browser automation runner, Android
-emulator, or connected-device job in the current workflow, so no browser/device
-E2E result is claimed.
+CI reports the backend/ML regression suite, API route contracts, and API payload
+contracts as separate steps. Frontend Vitest/build and Android JVM tests/debug
+build remain separate jobs. The repository has no configured browser automation
+runner, Android emulator, or connected-device job, so no browser/device E2E result
+is claimed.
 
 ## Journey coverage and boundaries
 
@@ -49,6 +72,14 @@ E2E result is claimed.
   management cannot be fully represented by the JVM test suite.
 - **Counselor access:** backend tests cover explicit assignment, ownership,
   revocation and role boundaries. The web counselor UI consumes those APIs.
+
+Payload coverage is strongest for the listed critical flows. Dynamic
+Guardian-settings and counselor response objects do not yet have strict Pydantic
+response models in FastAPI; existing API tests check representative fields, but
+there is no shared generated client SDK or exhaustive serialization compatibility
+check for every response field. Android does not implement survey, lifestyle,
+prediction, journal, planner, or counselor screens, so those client payloads are
+verified only for the web/backend path where applicable.
 
 All automated backend data uses test fixtures with in-memory/temporary databases.
 Do not point test commands at the local development database or production.

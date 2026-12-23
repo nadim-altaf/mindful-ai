@@ -176,6 +176,19 @@ describe("assessment-only consent workflow", () => {
     expect(screen.getByText("PHQ-9 self-reported total")).toBeInTheDocument();
     expect(screen.getByText("Stress indicator")).toBeInTheDocument();
     expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/surveys", "/lifestyle", "/predictions/run"]);
+    expect(api.post).toHaveBeenNthCalledWith(1, "/surveys", {
+      phq9_total: 0,
+      gad7_total: 0,
+      phq9_item_9: 0,
+    });
+    expect(api.post).toHaveBeenNthCalledWith(2, "/lifestyle", {
+      sleep_hours: 7,
+      social_activity_per_week: 3,
+      attendance_percentage: 85,
+      gpa_trend: "stable",
+      stress_level: 3,
+      year_of_study: 1,
+    });
     expect(api.post).toHaveBeenCalledWith("/predictions/run", { survey_id: 41, lifestyle_id: 51 });
     expect(api.get).toHaveBeenCalledTimes(4);
   });

@@ -38,6 +38,8 @@ interface GuardianApi {
     suspend fun consent(): ConsentStatusResponse
 }
 
+internal fun guardianApiJson(): Json = Json { ignoreUnknownKeys = true }
+
 @kotlinx.serialization.Serializable
 data class RefreshRequest(val refresh_token: String)
 
@@ -76,11 +78,10 @@ object GuardianApiFactory {
         }
         val client = OkHttpClient.Builder().addInterceptor(authInterceptor).build()
         val contentType = "application/json".toMediaType()
-        val json = Json { ignoreUnknownKeys = true }
         return Retrofit.Builder()
             .baseUrl(BuildConfig.API_BASE_URL)
             .client(client)
-            .addConverterFactory(json.asConverterFactory(contentType))
+            .addConverterFactory(guardianApiJson().asConverterFactory(contentType))
             .build()
             .create(GuardianApi::class.java)
     }

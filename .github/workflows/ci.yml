@@ -44,10 +44,13 @@ jobs:
           python -m pip install -r backend/requirements.txt
 
       - name: Run ML and backend regression suite
-        run: python -m pytest ml/tests backend/tests --ignore=backend/tests/test_client_api_contracts.py -q --tb=short
+        run: python -m pytest ml/tests backend/tests --ignore=backend/tests/test_client_api_contracts.py --ignore=backend/tests/test_client_payload_contracts.py -q --tb=short
 
       - name: Verify web and Android API route contracts
         run: python -m pytest backend/tests/test_client_api_contracts.py -q --tb=short
+
+      - name: Verify API payload contracts and isolated journeys
+        run: python -m pytest backend/tests/test_client_payload_contracts.py -q --tb=short
 
   frontend:
     name: Frontend tests and build
