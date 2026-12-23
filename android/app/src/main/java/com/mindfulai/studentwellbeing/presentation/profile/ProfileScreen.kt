@@ -289,26 +289,44 @@ fun ProfileScreen(
     }
 
     if (showDeleteConfirmation) {
-        AlertDialog(
-            onDismissRequest = { if (!state.isDeletingData) showDeleteConfirmation = false },
-            title = { Text("Confirm data deletion") },
-            text = {
-                Text("This permanently deletes the saved personal and wellbeing records listed in Privacy & Consent. Your account will remain, but this action cannot be undone. The app will sign you out only after the server confirms deletion.")
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !state.isDeletingData,
-                    onClick = { viewModel.deleteMyData { onLogout() } }
-                ) { Text(if (state.isDeletingData) "Deleting…" else "Permanently delete") }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !state.isDeletingData,
-                    onClick = { showDeleteConfirmation = false }
-                ) { Text("Cancel") }
-            }
+        DataDeletionConfirmationDialog(
+            isDeletingData = state.isDeletingData,
+            error = state.deletionError,
+            onDismiss = { showDeleteConfirmation = false },
+            onConfirm = { viewModel.deleteMyData { onLogout() } }
         )
     }
+}
+
+@Composable
+internal fun DataDeletionConfirmationDialog(
+    isDeletingData: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isDeletingData) onDismiss() },
+        title = { Text("Confirm data deletion") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                Text("This permanently deletes the saved personal and wellbeing records listed in Privacy & Consent. Your account will remain, but this action cannot be undone. The app will sign you out only after the server confirms deletion.")
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isDeletingData,
+                onClick = onConfirm
+            ) { Text(if (isDeletingData) "Deleting…" else "Permanently delete") }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !isDeletingData,
+                onClick = onDismiss
+            ) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
