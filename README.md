@@ -168,7 +168,9 @@ For local development, keep `ENVIRONMENT=development`; the application may
 generate temporary signing values when `SECRET_KEY` and `PSEUDONYM_SALT` are
 not supplied. Never use those defaults for a deployed service.
 
-For production, set `ENVIRONMENT=production` and replace every
+For production, see the [deployment and operations runbook](docs/DEPLOYMENT_RUNBOOK.md) for the migration, readiness and recovery sequence.
+
+Set `ENVIRONMENT=production` and replace every
 `replace-with-*` value. Production startup rejects missing, placeholder,
 short, weak, or reused signing values and requires a PostgreSQL
 `DATABASE_URL`. Generate separate values without printing them, for example:

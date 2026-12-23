@@ -9,16 +9,18 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from alembic.util import CommandError
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import get_db
+from .operations import database_is_current, operational_event
 from .deps import current_user, require_roles
 from .models import Alert, AuditLog, CaseNote, Consent, ConsentEvent, ConsentPurpose, CounselorStudentAssignment, DeviceUsageSummary, DistractionLog, FocusSession, GuardianSettings, JournalEntry, LifestyleLog, ModelRegistry, PasswordResetToken, PlannerPreference, RefreshToken, RiskPrediction, StudyTask, SurveyResponse, User, WellbeingGoal
 from .schemas import (
@@ -72,7 +74,6 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, StreamingResponse
-import structlog
 
 settings = get_settings()
 
@@ -84,10 +85,24 @@ def model_safety_status(model_dir: Path) -> dict:
 
 
 app = FastAPI(title="Mindful Campus API", version="1.0.0", description="Decision-support only; not a clinical assessment service.")
+
+
+class OperationalErrorMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            # Never log exception text, URLs, headers or submitted values.
+            route = request.scope.get("route")
+            operational_event("request_failed", route=getattr(route, "path", "unmatched"), status=500)
+            return JSONResponse(status_code=500, content={"detail": "An internal error occurred."})
+
+
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, lambda request, exc: Response("Rate limit exceeded.", status_code=429))
 app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(OperationalErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -95,8 +110,6 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Authorization", "Content-Type"],
 )
-logger = structlog.get_logger()
-
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -455,13 +468,18 @@ def health() -> dict[str, str]:
 
 @app.get("/api/ready")
 def ready(db: Session = Depends(get_db)) -> dict[str, str]:
-    db.execute(select(1))
-    model_status = model_safety_status(Path(settings.model_dir))
+    try:
+        current = database_is_current(db)
+        if not current:
+            raise HTTPException(status_code=503, detail="Service is not ready.")
+        model_status = model_safety_status(Path(settings.model_dir))
+        predictions_enabled = active_registered_model_matches(db, model_status)
+    except (SQLAlchemyError, OSError, ValueError, CommandError):
+        operational_event("readiness_check_failed", reason="database_or_migrations")
+        raise HTTPException(status_code=503, detail="Service is not ready.") from None
     return {
         "status": "ready",
-        "individualized_predictions": (
-            "enabled" if active_registered_model_matches(db, model_status) else "disabled"
-        ),
+        "individualized_predictions": "enabled" if predictions_enabled else "disabled",
     }
 
 
@@ -774,7 +792,7 @@ def request_password_reset(request: Request, payload: PasswordResetRequest, db: 
         except Exception:
             reset.used_at = datetime.now(timezone.utc)
             db.commit()
-            logger.warning("password_reset_delivery_failed")
+            operational_event("password_reset_delivery_failed")
     return {"message": "If the account exists, reset instructions were sent."}
 
 
@@ -2181,5 +2199,6 @@ def delete_my_data(user: StudentUser, db: Session = Depends(get_db)) -> dict[str
 
 
 project_path = Path(__file__).resolve().parents[2]
-frontend_path = next((path for path in [project_path / "frontend-dist", project_path / "frontend" / "dist", project_path] if path.exists()), project_path)
-app.mount("/", StaticFiles(directory=frontend_path, html=True), name="frontend")
+frontend_path = next((path for path in [project_path / "frontend-dist", project_path / "frontend" / "dist"] if path.is_dir()), None)
+if frontend_path is not None:
+    app.mount("/", StaticFiles(directory=frontend_path, html=True), name="frontend")
