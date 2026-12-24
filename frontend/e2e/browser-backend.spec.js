@@ -136,6 +136,30 @@ test("registers, logs out, logs in, and handles invalid credentials through the 
   expect(loginRequests.every(({ payloadShapeValid }) => payloadShapeValid)).toBe(true);
 });
 
+test("keyboard users enter GAD-7 at its heading and can change labelled answers", async ({ page }) => {
+  await register(page);
+  await saveConsent(page, { assessments: true });
+  const first = page.getByRole("group", { name: "1. Little interest or pleasure in doing things" });
+  await first.getByRole("radio", { name: "Not at all" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(first.getByRole("radio", { name: "Several days" })).toBeChecked();
+  for (let i = 0; i < 9; i++) await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Continue" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "GAD-7 worry check" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  const group = page.getByRole("group", { name: "1. Feeling nervous, anxious, or on edge" });
+  await expect(group.getByRole("radio", { name: "Not at all", checked: true })).toBeFocused();
+  for (const name of ["Several days", "Often", "Nearly daily"]) {
+    await page.keyboard.press("ArrowRight");
+    await expect(group.getByRole("radio", { name, checked: true })).toBeFocused();
+    await expect(group.getByRole("radio", { checked: true })).toHaveCount(1);
+  }
+  await page.keyboard.press("Tab");
+  const next = page.getByRole("group", { name: "2. Not being able to stop or control worrying" });
+  await expect(next.getByRole("radio", { name: "Not at all", checked: true })).toBeFocused();
+});
+
 test("saves an assessment with assessment-only consent and makes no lifestyle or prediction request", async ({ page }) => {
   const traffic = captureTraffic(page);
   await register(page);
