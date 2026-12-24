@@ -12,7 +12,34 @@ version/build commit, test ID, status, and a short non-sensitive result. Never
 record serial numbers, IMEI, usernames, account identifiers, passwords, tokens,
 private messages, or app-by-app usage. Redact Logcat before sharing it.
 
-## Current run record
+## Xiaomi physical session — 2026-12-25
+
+[Issue #22](https://github.com/nadim-altaf/mindful-ai/issues/22) remains open.
+Xiaomi M2007J20CI, Android 12 (API 31). Source checked at
+`c51d7fcefa7a9567ee2494978e86dc6ead0691e2`. The installed debuggable APK
+1.0 (code 1) matched the local debug APK by SHA-256. Gradle reported
+`assembleDebug` up to date with `-PDEBUG_API_BASE_URL=http://127.0.0.1:8080/`.
+ADB reverse TCP 8080 to 8080 was present. Launch and connectivity were
+reported by the tester. No account requests or permission changes were made.
+
+| Case | Physical evidence |
+|---|---|
+| PD-A | **NOT TESTED** under denial. The tester reported an initially denied state. By inspection time both permissions were enabled. |
+| PD-B | **PASS for settings only**. Active-user AppOps returned allow for Usage Access and Android listed the exact Guardian service as enabled with global accessibility on. Enablement flow, app response, enforcement and sync **NOT TESTED**. |
+| PD-C | **NOT TESTED**. Revoke each permission and consent separately on a dedicated synthetic setup and check each gate before restoring it. |
+| PD-D | **NOT TESTED**. Lock/unlock, background restrictions, battery saver, reboot and actual scheduled job count remain pending. |
+| PD-E | **NOT TESTED**. Offline retry, reconnection and duplicate prevention require isolated synthetic traffic. |
+| PD-F | **NOT TESTED**. Requires a disposable synthetic account and isolated backend. The action removes stored data and retains login identity. |
+| PD-G | **NOT TESTED**. Logout and switching require two synthetic accounts. |
+
+**Separate JVM evidence** — 22 passed, zero failed or skipped. GuardianUploadConsentTest
+(9), UsageRepositoryConsentTest (7), ConsentAwareCloudAccessTest (3),
+LocalAccountDataCleanerTest (2) and LogoutConsentTest (1) cover denied access,
+gate changes during uploads, withdrawal, pending cleanup and bounded retries.
+The scheduler uses one unique name and KEEP. The tests check this policy,
+not the number of jobs Android actually schedules. No emulator run in this session.
+
+## Historical Phase 6 run record
 
 | Evidence | Result | Detail |
 |---|---|---|
@@ -77,7 +104,8 @@ the login screen only. The local logging regression tests are included in the
 
 ## Manual cases
 
-For every row, fill the actual result and date after the test. Do not change
+The original result column below belongs to Phase 6. Record each new session
+separately using the evidence template. Do not change
 system permissions automatically or treat an emulator as physical-device proof.
 
 | ID | Preconditions and steps | Expected result | Actual result / status | Evidence level |
