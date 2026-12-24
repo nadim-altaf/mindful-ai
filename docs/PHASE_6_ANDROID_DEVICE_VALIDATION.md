@@ -12,7 +12,50 @@ version/build commit, test ID, status, and a short non-sensitive result. Never
 record serial numbers, IMEI, usernames, account identifiers, passwords, tokens,
 private messages, or app-by-app usage. Redact Logcat before sharing it.
 
-## Current run record
+## Xiaomi physical session — 2026-12-25
+
+[Issue #22](https://github.com/nadim-altaf/mindful-ai/issues/22) remains open.
+Xiaomi M2007J20CI, Android 12 (API 31). Source checked at
+`c51d7fcefa7a9567ee2494978e86dc6ead0691e2`. The installed debuggable APK
+1.0 (code 1) matched the local debug APK by SHA-256. Gradle reported
+`assembleDebug` up to date with `-PDEBUG_API_BASE_URL=http://127.0.0.1:8080/`.
+ADB reverse TCP 8080 to 8080 was present. Launch and connectivity were
+reported by the tester. No account requests or permission changes were made.
+
+**Isolated physical run** — same Xiaomi, debug 1.0 (code 1) at
+`15d5ebd95cfc79d5be4735399fd151afbe395617`. A temporary Gradle init script
+set the debug applicationIdSuffix to `.guardianvalidation`. Both package IDs
+and the instrumentation target were checked before running. No account,
+grants or personal activity were needed. Both temporary packages were removed.
+The original install remains on the earlier build.
+
+| Case | Physical evidence |
+|---|---|
+| PD-A | **PHYSICAL DEVICE — PASSED** for the isolated clean-install gates. Usage Access and Accessibility disabled, mode OFF, enforcement false, empty usage. Authenticated screen and network checks **NOT TESTED**. |
+| PD-B | **PHYSICAL DEVICE — PASSED** for existing settings only on the original install. AppOps allowed Usage Access and Android listed Guardian as enabled. Grant flow, enforcement and sync **NOT TESTED**. |
+| PD-C | **NOT TESTED**. Revoke each permission and consent separately on a dedicated synthetic setup. |
+| PD-D | **PHYSICAL DEVICE — PASSED** for WorkManager KEEP and cancellation only. Three delayed enqueues under one temporary name retained the first ID and cancellation left zero active. Both Guardian tests passed again after stopping the isolated process. No sync ran. Screen lock, OEM restrictions, battery saver, active work recovery and reboot **NOT TESTED**. |
+| PD-E | **NOT TESTED**. Offline recovery and duplicate prevention need isolated synthetic traffic. With ADB reverse, interrupt the isolated backend connection as well as testing network constraints. |
+| PD-F | **BLOCKED** for the separate Compose dialog test. Two attempts stalled on the first case without a resumed test activity and were stopped. Actual server deletion and cleanup **NOT TESTED**. |
+| PD-G | **NOT TESTED**. Logout and switching need two synthetic accounts. |
+
+**AUTOMATED TEST — PASSED** — 25 focused JVM tests, included in 97 total
+(0 failures, errors or skips). GuardianUploadConsentTest (10),
+UsageRepositoryConsentTest (9), ConsentAwareCloudAccessTest (3),
+LocalAccountDataCleanerTest (2) and LogoutConsentTest (1) cover denied access,
+changes during lookup, withdrawal, pending cleanup, retry keys and bounded
+backoff policy. Debug and instrumentation APKs built. No emulator ran locally.
+
+To repeat the two Guardian platform tests on a clean disposable install with
+both permissions off, run the following after installing matching app and test
+APKs. Adjust the runner package for a suffixed test build. Never target a
+personal installation.
+
+```powershell
+adb -d shell am instrument -w -e class com.mindfulcampus.guardian.GuardianPlatformTest com.mindfulai.studentwellbeing.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## Historical Phase 6 run record
 
 | Evidence | Result | Detail |
 |---|---|---|
@@ -77,7 +120,8 @@ the login screen only. The local logging regression tests are included in the
 
 ## Manual cases
 
-For every row, fill the actual result and date after the test. Do not change
+The original result column below belongs to Phase 6. Record each new session
+separately using the evidence template. Do not change
 system permissions automatically or treat an emulator as physical-device proof.
 
 | ID | Preconditions and steps | Expected result | Actual result / status | Evidence level |
@@ -87,7 +131,7 @@ system permissions automatically or treat an emulator as physical-device proof.
 | PD-C — Revoke permissions and consent | Revoke Usage Access in Android Settings; disable the Accessibility service; set Guardian mode OFF; withdraw device-usage consent in the app/web privacy controls. Restore network connectivity and wait through a scheduled interval if background work is available. | UI refreshes on resume. Usage reads/enforcement stop; withdrawn or pre-withdrawal queued records do not upload; only the device-usage work is cancelled. Other consent purposes remain unchanged. | Not run — no physical device attached. | Physical device required |
 | PD-D — Background and battery | With a synthetic account, permitted device-usage consent, Usage Access, and explicit Guardian mode, send the app to background, lock the screen, test ordinary background execution, then battery saver/restricted background mode and a device restart. | Delays/restrictions are communicated or safely tolerated; no duplicate unique periodic job appears; no upload proceeds after permission/consent/deletion gate closes. OEM-specific behavior is recorded without assuming it. | Not run — no physical device attached. | Physical device / manufacturer required |
 | PD-E — Network recovery | With permitted sync configured, run one sync while online; disable networking; attempt a sync; restore networking. Repeat after withdrawing consent while offline. | A permitted transient failure remains retryable with bounded backoff and no uncontrolled duplicate scheduling. Once consent is withdrawn, reconnection does not send the denied usage data. | Not run — no physical device attached. | Physical device required |
-| PD-F — Account deletion | Use only a disposable synthetic account. Confirm account deletion in-app. Inspect Guardian controls after success; if device cleanup is incomplete, verify the warning and pending gate. | Confirmed deletion clears local session/data; cleanup-pending state blocks monitoring, workers, and uploads; no job restarts. Server failure must keep local data/session. | Not run — no physical device attached. | Physical device plus isolated test backend |
+| PD-F — Account deletion | Use only a disposable synthetic account. Confirm Delete my data in-app. The login identity is retained. Inspect Guardian controls after success; if device cleanup is incomplete, verify the warning and pending gate. | Confirmed deletion clears local session/data; cleanup-pending state blocks monitoring, workers, and uploads; no job restarts. Server failure must keep local data/session. | Not run — no physical device attached. | Physical device plus isolated test backend |
 | PD-G — Logout and account switching | With two disposable synthetic accounts, log out of the first, then sign into the second. Reopen the app and check the consent and Guardian controls. | The first session and its pending uploads cannot be used by the second account. Collection and upload remain disabled until the second account explicitly grants the required consent. | Not run — physical device required. | Physical device plus isolated test backend |
 
 ### Evidence record
@@ -149,7 +193,7 @@ exponential backoff; the next periodic interval can attempt again.
 
 JVM tests and hosted instrumentation do not verify physical Android permission
 screens, actual background execution under Doze, OEM power restrictions, reboot
-restoration, or battery impact. The API 35 emulator instrumentation test covers
+restoration, or battery impact. The historical Phase 6 emulator instrumentation test covered
 only the login screen. Issue #22 remains open until these physical-device checks
 are performed with an authorized device. The legacy standalone Guardian
 foreground client still omits idempotency keys; it is not used by the main

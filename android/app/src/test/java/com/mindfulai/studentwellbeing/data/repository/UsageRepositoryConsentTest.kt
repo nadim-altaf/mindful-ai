@@ -186,7 +186,42 @@ class UsageRepositoryConsentTest {
         )
 
         assertTrue(repository.recordDeviceUsage(usage) is Resource.Error)
+        assertTrue(repository.uploadUsage(usage) is Resource.Error)
+        assertTrue(repository.syncPendingUsage() is Resource.Error)
+        coVerify(exactly = 0) { api.uploadUsage(any()) }
         coVerify(exactly = 0) { dao.insertUsage(any()) }
+    }
+
+    @Test
+    fun revocationDuringLookupStopsDirectUpload() = verifyGateChangeDuringLookup(deleting = false)
+
+    @Test
+    fun deletionDuringLookupStopsDirectUpload() = verifyGateChangeDuringLookup(deleting = true)
+
+    private fun verifyGateChangeDuringLookup(deleting: Boolean) = runTest(dispatcher) {
+        val api = mockk<MindfulAiApi>(relaxed = true)
+        val dao = mockk<DeviceUsageDao>(relaxed = true)
+        val cloud = mockk<ConsentAwareCloudAccess>()
+        val usage = DeviceUsageSummary(1L, "2026-12-18T00:00:00Z", 12, 4, emptyMap())
+        var lookedUp = false
+        every { GuardianPreferences.hasUsageAccess(context) } answers { deleting || !lookedUp }
+        every { GuardianPreferences.isDataDeletionPending(context) } answers { deleting && lookedUp }
+        coEvery { cloud.hasLocalConsent(ConsentPurpose.DEVICE_USAGE) } returns true
+        coEvery { cloud.deviceUsageConsentGeneration() } returns 1L
+        coEvery { dao.getUsageById(1L) } answers {
+            lookedUp = true
+            DeviceUsageEntity(id = 1L, capturedAt = usage.capturedAt, totalMinutes = 12,
+                socialMinutes = 4, appBreakdown = emptyMap(), cloudConsentGeneration = 1L,
+                idempotencyKey = usage.idempotencyKey)
+        }
+        coEvery { cloud.withConsent(ConsentPurpose.DEVICE_USAGE, any<suspend () -> Map<String, Int>>()) } coAnswers {
+            (args[1] as suspend () -> Map<String, Int>).invoke()
+        }
+        val result = UsageRepositoryImpl(context, api, dao, cloud, dispatchers).uploadUsage(usage)
+        assertTrue(lookedUp)
+        assertTrue(result is Resource.Error && result.cause is ConsentRequiredException)
+        coVerify(exactly = 0) { api.uploadUsage(any()) }
+        coVerify(exactly = 0) { dao.markAsSynced(any()) }
     }
 
     @Test
