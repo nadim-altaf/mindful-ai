@@ -55,6 +55,62 @@ personal installation.
 adb -d shell am instrument -w -e class com.mindfulcampus.guardian.GuardianPlatformTest com.mindfulai.studentwellbeing.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+## Issue #22 after [PR #36](https://github.com/nadim-altaf/mindful-ai/pull/36)
+
+Integration `a582b2b99b4e1d6965509b0dcdeb7e8a56098472` has the same tree as
+the tested PR head. The earlier Xiaomi results above still apply within
+their stated limits. No new app installation, permission changes or real
+account actions were performed in this follow-up.
+
+| Evidence | Result |
+|---|---|
+| AUTOMATED TEST — PASSED | 97 Android JVM tests, zero failures or skips. Debug and instrumentation APKs built. Permission, deletion, three-retry cap and unique-work policy coverage includes the five suites above. |
+| AUTOMATED TEST — PASSED | 14 focused FastAPI tests in `test_api.py` and `test_client_payload_contracts.py` with disposable SQLite. A separate loopback run with two synthetic accounts verified one row on replay, 403 after withdrawal, separate ownership of the same key, deletion leaving the other account's row intact and 401 for the deleted session. |
+| EMULATOR — PASSED | [PR head CI](https://github.com/nadim-altaf/mindful-ai/actions/runs/51651626612) passed the API 35 instrumentation job. This does not resolve the Xiaomi dialog stall. |
+| PHYSICAL DEVICE — PASSED (transport only) | Xiaomi M2007J20CI, Android 12/API 31. Device shell GET `/api/ready` returned 200, lost connectivity when the temporary reverse route was removed, then returned 200 after remapping. Port 18082 was removed afterward. The normal 8080 route was untouched. No Guardian worker or upload was exercised by this probe. |
+
+### One remaining physical session
+
+Use a dedicated synthetic-only Android profile or a clean test handset.
+A different APK ID alone does **not** isolate usage history. If isolation
+cannot be verified, stop before granting permissions. Use the debug 1.0
+(code 1) `.guardianvalidation` build for `http://127.0.0.1:18082/` prepared
+at the merge above. Keep the existing app and its backend out of this session.
+Start a new disposable loopback backend using the temporary database and
+empty model directory safeguards in `frontend/e2e/database_guard.py` and
+`run.mjs`. Reverse only an unused device port 18082 to that server.
+Verify readiness and prepare two synthetic accounts. Retain no payloads or IDs.
+
+1. **PD-A/B — physically testable.** Sign in with both grants off. Inspect
+   Home, Focus and Guardian. Enable Usage Access, then Accessibility separately,
+   checking the UI on each return. Enable a mode and Strict Mode. Verify no
+   upload before granting device-usage consent. **Blocked** for a positive
+   selected-app overlay on a fresh install. Guardian and Focus define
+   `setAppLimit` in their view models but neither screen calls it. Do not seed
+   private preferences or count the Strict Mode switch as an overlay test.
+2. **PD-D/E — physically testable.** Grant device-usage consent and verify one
+   sync. Lock/unlock, background, restrict battery use, restore normal settings
+   and reboot. Reconnect ADB and restore the test route after reboot. Observe
+   a real scheduled execution and check for duplicate work. Allow a six-hour
+   interval plus OEM delays. Interrupt the test route during a synthetic sync,
+   restore it and check one server row per logical record. Test Android's
+   offline constraint separately. An interrupted route alone cannot prove it.
+3. **PD-C/E — physically testable.** Revoke Accessibility and Usage Access
+   individually, restoring each before the next check. Confirm enforcement
+   stops without Accessibility and reads and uploads stop without Usage Access.
+   Switch mode OFF and check periodic cancellation. Repeat the outage with
+   cloud consent withdrawn locally. Reconnect and confirm no denied replay,
+   including after re-consent. Local-only reading has a separate permission gate.
+4. **PD-G/F — physically testable with disposable accounts only.** Log out
+   with a pending synthetic record, switch accounts and check isolation.
+   Try deletion offline, confirm no success or local wipe, reconnect and retry.
+   Confirm cleared data, invalid session and no restarted sync. Login identity
+   remains. Record unresolved dialog or cleanup failures as blocked. Remove
+   only test packages, temporary forwarding and disposable infrastructure.
+
+Use the evidence template below for each check. Leave unobserved outcomes
+pending, including other manufacturers. Keep #22 open.
+
 ## Historical Phase 6 run record
 
 | Evidence | Result | Detail |
