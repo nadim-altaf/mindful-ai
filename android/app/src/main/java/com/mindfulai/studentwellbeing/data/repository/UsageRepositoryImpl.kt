@@ -50,6 +50,7 @@ class UsageRepositoryImpl @Inject constructor(
                 val generation = if (cloudAccess.hasLocalConsent(ConsentPurpose.DEVICE_USAGE)) {
                     cloudAccess.deviceUsageConsentGeneration()
                 } else null
+                requireUsageAccess()
                 val insertedId = dao.insertUsage(usage.toEntity(isSynced = false).copy(cloudConsentGeneration = generation))
                 Resource.Success(insertedId)
             } catch (e: Exception) {
@@ -88,10 +89,8 @@ class UsageRepositoryImpl @Inject constructor(
                         ?: continue
                     cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
                         if (cloudAccess.deviceUsageConsentGeneration() != activeGeneration) throw ConsentRequiredException()
-                        if (GuardianPreferences.isDataDeletionPending(context) ||
-                            !GuardianPreferences.hasUsageAccess(context) ||
-                            (guardianGate != null && !guardianGate())
-                        ) throw ConsentRequiredException()
+                        if (guardianGate != null && !guardianGate()) throw ConsentRequiredException()
+                        requireUsageAccess()
                         api.uploadUsage(domain.toDto())
                     }
                     dao.markAsSynced(record.id)
@@ -133,6 +132,7 @@ class UsageRepositoryImpl @Inject constructor(
                     dao.getUsageById(usage.id)
                 } else {
                     dao.getUsageByIdempotencyKey(idempotencyKey) ?: run {
+                        requireUsageAccess()
                         val id = dao.insertUsage(
                             usage.copy(idempotencyKey = idempotencyKey).toEntity(isSynced = false)
                                 .copy(cloudConsentGeneration = generation)
@@ -145,6 +145,7 @@ class UsageRepositoryImpl @Inject constructor(
                 val ready = dao.getUsageById(stored.id) ?: throw IllegalStateException("Usage record disappeared before upload.")
                 val result = cloudAccess.withConsent(ConsentPurpose.DEVICE_USAGE) {
                     if (cloudAccess.deviceUsageConsentGeneration() != generation) throw ConsentRequiredException()
+                    requireUsageAccess()
                     api.uploadUsage(ready.toDomain().toDto())
                 }
                 dao.markAsSynced(ready.id)
@@ -156,4 +157,10 @@ class UsageRepositoryImpl @Inject constructor(
                 Resource.Error(ErrorHandler.parseError(e), e)
             }
         }
+
+    private fun requireUsageAccess() {
+        if (GuardianPreferences.isDataDeletionPending(context) || !GuardianPreferences.hasUsageAccess(context)) {
+            throw ConsentRequiredException()
+        }
+    }
 }

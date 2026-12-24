@@ -117,6 +117,13 @@ object GuardianPreferences {
     // Repeated screen/resume reconciliations must not reset the six-hour clock.
     val PERIODIC_SYNC_EXISTING_POLICY = ExistingPeriodicWorkPolicy.KEEP
 
+    internal fun canEnforce(context: Context, target: String): Boolean {
+        return shouldQueryUsageForEnforcement(
+            mode(context), strictMode(context), target in blockedPackages(context),
+            hasUsageAccess(context), isDataDeletionPending(context)
+        ) && hasAccessibilityServiceEnabled(context)
+    }
+
     internal fun shouldQueryUsageForEnforcement(
         mode: GuardianMode,
         strictMode: Boolean,

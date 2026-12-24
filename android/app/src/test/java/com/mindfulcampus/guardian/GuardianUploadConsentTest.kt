@@ -34,6 +34,23 @@ class GuardianUploadConsentTest {
         assertTrue(GuardianPreferences.shouldQueryUsageForEnforcement(GuardianMode.FOCUS, true, true, true, false))
     }
 
+    @Test fun disablingAccessibilityStopsEnforcementEvenWithUsageAccess() {
+        val context = mockk<Context>()
+        mockkObject(GuardianPreferences)
+        try {
+            every { GuardianPreferences.mode(context) } returns GuardianMode.FOCUS
+            every { GuardianPreferences.strictMode(context) } returns true
+            every { GuardianPreferences.blockedPackages(context) } returns setOf("test.app")
+            every { GuardianPreferences.hasUsageAccess(context) } returns true
+            every { GuardianPreferences.isDataDeletionPending(context) } returns false
+            every { GuardianPreferences.hasAccessibilityServiceEnabled(context) } returnsMany listOf(true, false)
+            assertTrue(GuardianPreferences.canEnforce(context, "test.app"))
+            assertFalse(GuardianPreferences.canEnforce(context, "test.app"))
+        } finally {
+            unmockkObject(GuardianPreferences)
+        }
+    }
+
     @Test fun usageStatsRepositoryDoesNotQueryThePlatformWithoutUsageAccess() {
         val context = mockk<Context>(relaxed = true)
         mockkObject(GuardianPreferences)
@@ -45,6 +62,9 @@ class GuardianUploadConsentTest {
 
             assertTrue(snapshot.apps.isEmpty())
             assertEquals(0L, snapshot.totalMinutes)
+            every { GuardianPreferences.hasUsageAccess(context) } returns true
+            every { GuardianPreferences.isDataDeletionPending(context) } returns true
+            assertTrue(UsageStatsRepository(context).today().apps.isEmpty())
             verify(exactly = 0) { context.getSystemService(Context.USAGE_STATS_SERVICE) }
         } finally {
             unmockkObject(GuardianPreferences)

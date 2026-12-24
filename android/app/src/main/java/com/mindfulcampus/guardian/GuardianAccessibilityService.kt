@@ -15,23 +15,14 @@ class GuardianAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
         if (packageName == this.packageName) return
-        val mode = GuardianPreferences.mode(this)
-        val strictMode = GuardianPreferences.strictMode(this)
-        val selected = GuardianPreferences.blockedPackages(this).contains(packageName)
-        if (!GuardianPreferences.shouldQueryUsageForEnforcement(
-                mode = mode,
-                strictMode = strictMode,
-                packageIsSelected = selected,
-                hasUsageAccess = GuardianPreferences.hasUsageAccess(this),
-                deletionPending = GuardianPreferences.isDataDeletionPending(this)
-            )) {
+        if (!GuardianPreferences.canEnforce(this, packageName)) {
             removeOverlay()
             return
         }
         val overLimit = UsageStatsRepository(this).today().apps
             .firstOrNull { it.packageName == packageName }?.minutes.orZero() >=
             GuardianPreferences.limit(this, packageName)
-        if (overLimit) {
+        if (overLimit && GuardianPreferences.canEnforce(this, packageName)) {
             showOverlay(packageName)
         } else {
             removeOverlay()
